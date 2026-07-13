@@ -21,7 +21,12 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import CodeMirror from '@uiw/react-codemirror';
 import { javascript } from '@codemirror/lang-javascript';
+import { python } from '@codemirror/lang-python';
+import { json } from '@codemirror/lang-json';
 import { oneDark } from '@codemirror/theme-one-dark';
+import { StreamLanguage, foldGutter } from '@codemirror/language';
+import { ruby } from '@codemirror/legacy-modes/mode/ruby';
+import { showMinimap } from '@replit/codemirror-minimap';
 import { FileEntry, TreeNode } from '../../types';
 import { Socket } from 'socket.io-client';
 
@@ -66,6 +71,7 @@ export function FilesPanel({
   const [remoteEditBy, setRemoteEditBy] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isGitOpen, setIsGitOpen] = useState(false);
+  const [isFormatting, setIsFormatting] = useState(false);
 
   const editorRef = useRef<any>(null);
 
@@ -274,6 +280,52 @@ export function FilesPanel({
     }
   };
 
+  const handleAIFormat = async () => {
+    if (!selectedFile || !editedContent) return;
+    setIsFormatting(true);
+    try {
+      const res = await fetch('/api/tools/format_code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          projectId, 
+          path: selectedFile, 
+          content: editedContent 
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (data.formatted) {
+        setEditedContent(data.formatted);
+        setHasUnsavedChanges(data.formatted !== content);
+      }
+    } catch (e: any) {
+      console.error('[AIFormat] Failed:', e.message);
+      alert('AI Formatting failed. Please try again.');
+    } finally {
+      setIsFormatting(false);
+    }
+  };
+
+  const getLanguageExtension = (path: string) => {
+    const ext = path.split('.').pop()?.toLowerCase();
+    switch (ext) {
+      case 'js':
+      case 'jsx':
+      case 'ts':
+      case 'tsx':
+        return javascript({ jsx: true, typescript: true });
+      case 'py':
+        return python();
+      case 'json':
+        return json();
+      case 'rb':
+        return StreamLanguage.define(ruby);
+      default:
+        return javascript({ jsx: true, typescript: true });
+    }
+  };
+
   const tree = buildTree(files, gitStatus);
 
   if (selectedFile) {
@@ -300,6 +352,14 @@ export function FilesPanel({
             </AnimatePresence>
           </div>
           <div className="flex items-center gap-2">
+            <button 
+              onClick={handleAIFormat}
+              disabled={isFormatting}
+              className="px-3 py-1 bg-white/5 border border-mimo-border hover:border-mimo-accent hover:text-mimo-accent rounded-full text-[9px] font-mono transition-all flex items-center gap-2"
+            >
+              {isFormatting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              {isFormatting ? 'FORMATTING...' : 'AI FORMAT'}
+            </button>
             <button 
               onClick={() => onReview([selectedFile])}
               className="px-3 py-1 bg-white/5 border border-mimo-border hover:border-mimo-accent hover:text-mimo-accent rounded-full text-[9px] font-mono transition-all flex items-center gap-2"
@@ -358,7 +418,15 @@ export function FilesPanel({
               height="100%"
               theme={oneDark}
               extensions={[
-                javascript({ jsx: true, typescript: true }),
+                getLanguageExtension(selectedFile),
+                foldGutter(),
+                showMinimap.compute(['doc'], (state) => {
+                  return {
+                    showOverlay: 'always',
+                    displayText: 'blocks',
+                    create: () => ({ dom: document.createElement('div') })
+                  };
+                })
               ]}
               onChange={(value) => {
                 setEditedContent(value);

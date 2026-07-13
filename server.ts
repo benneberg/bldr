@@ -1,6 +1,7 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
+import hljs from 'highlight.js';
 import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
 import { existsSync, createReadStream } from 'fs';
@@ -17,6 +18,7 @@ import { promisify } from 'util';
 import chokidar from 'chokidar';
 import crypto from 'crypto';
 import compression from 'compression';
+import { GoogleGenAI } from "@google/genai";
 import { CCCService } from './src/services/cccService.js';
 import { TelemetryService } from './src/services/TelemetryService.js';
 import { WorkspaceMutationService } from './src/services/WorkspaceMutationService.js';
@@ -50,6 +52,8 @@ console.log('ARTIFACTS_ROOT:', ARTIFACTS_ROOT);
 console.log('-----------------------------');
 
 const ccc = new CCCService(WORKSPACE_ROOT);
+const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
+
 let telemetry: TelemetryService;
 let mutationService: WorkspaceMutationService;
 let pluginRuntime: PluginRuntime;
@@ -392,7 +396,7 @@ async function generateProjectContext(projectId: string) {
   workspaceContext += renderTree(tree);
   
   // Bootstrap LLM.md (Architectural/Coding Conventions) if it doesn't exist
-  const llmRelPath = 'LLM.md';
+  const llmRelPath = '.bldr/LLM.md';
   const llmFullPath = path.join(projectDir, llmRelPath);
   if (!existsSync(llmFullPath)) {
     let llmContent = `# Architectural Conventions (LLM.md)\n\n`;
@@ -458,7 +462,7 @@ async function generateProjectContext(projectId: string) {
     sessionId: 'system-bootstrap',
     actor: 'system',
     type: 'write',
-    path: 'WORKSPACE.md',
+    path: '.bldr/WORKSPACE.md',
     content: workspaceContext,
     skipCCC: true
   });
@@ -587,6 +591,46 @@ app.get('/api/debug/files/:projectId', (req, res) => {
   }
 });
 
+app.post('/api/tools/format_code', async (req, res) => {
+  const { projectId, path: filePath, content: providedContent } = req.body;
+  if (!projectId || !filePath) return res.status(400).send('Missing projectId or path');
+
+  try {
+    let content = providedContent;
+    if (!content) {
+      const fullPath = sanitizePath(projectId, filePath);
+      content = await fs.readFile(fullPath, 'utf-8');
+    }
+
+
+    const prompt = `Format the following code according to standard style guidelines for its language. 
+Return ONLY the formatted code, without any markdown blocks or explanations. 
+
+File path: ${filePath}
+Code:
+${content}`;
+
+    const result = await genAI.models.generateContent({
+      model: "gemini-2.0-flash-exp",
+      contents: [prompt]
+    });
+    const formatted = (result.text || '').trim();
+    
+    const cleaned = formatted.replace(/^```[a-z]*\n/i, '').replace(/\n```$/i, '');
+    
+    // If we read it from disk, we might want to write it back too?
+    // But usually bldr likes to decide when to write. 
+    // For the manual button, we'll return it and the frontend will update the editor.
+    // For the AI tool call, bldr might call write_file next or we can write it here.
+    // Let's just return it and let bldr handle the rest.
+    
+    res.json({ formatted: cleaned });
+  } catch (e: any) {
+    console.error('[FormatCode] Error:', e.message);
+    res.status(500).send(e.message);
+  }
+});
+
 app.get('/api/proxy/:projectId/*', async (req, res) => {
   const { projectId } = req.params;
   const filePath = req.params[0] || 'index.html';
@@ -601,6 +645,8 @@ app.get('/api/proxy/:projectId/*', async (req, res) => {
     const mimeTypes: Record<string, string> = {
       '.html': 'text/html',
       '.js': 'application/javascript',
+      '.ts': 'application/typescript',
+      '.tsx': 'application/typescript',
       '.css': 'text/css',
       '.json': 'application/json',
       '.png': 'image/png',
@@ -609,6 +655,48 @@ app.get('/api/proxy/:projectId/*', async (req, res) => {
       '.svg': 'image/svg+xml'
     };
     
+    // Check if we should return highlighted code
+    // We only do this for code files if it's NOT an asset load (heuristically)
+    const highlightExtensions = ['.js', '.ts', '.tsx', '.css', '.json', '.py', '.rb', '.md'];
+    const isCodeFile = highlightExtensions.includes(ext);
+    const isDirectNavigation = req.headers['accept']?.includes('text/html');
+
+    if (isCodeFile && isDirectNavigation) {
+      const content = await fs.readFile(fullPath, 'utf-8');
+      const langMap: Record<string, string> = {
+        '.js': 'javascript',
+        '.ts': 'typescript',
+        '.tsx': 'typescript',
+        '.css': 'css',
+        '.json': 'json',
+        '.py': 'python',
+        '.rb': 'ruby',
+        '.md': 'markdown'
+      };
+      
+      const language = langMap[ext] || 'text';
+      const highlighted = hljs.highlight(content, { language }).value;
+      
+      const html = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+          <style>
+            body { margin: 0; background: #282c34; color: #abb2bf; font-family: 'JetBrains Mono', monospace; font-size: 13px; }
+            pre { margin: 0; padding: 20px; overflow: auto; line-height: 1.5; }
+            code { font-family: inherit; }
+          </style>
+        </head>
+        <body>
+          <pre><code class="hljs language-${language}">${highlighted}</code></pre>
+        </body>
+        </html>
+      `;
+      res.setHeader('Content-Type', 'text/html');
+      return res.send(html);
+    }
+
     res.setHeader('Content-Type', mimeTypes[ext] || 'text/plain');
     res.sendFile(fullPath);
   } catch (e: any) {
@@ -758,18 +846,47 @@ app.get('/api/projects/:projectId/repositories', (req, res) => {
 
 // New Tools: search_files and replace_in_file
 app.post('/api/tools/search_files', async (req, res) => {
-  const { projectId, query } = req.body;
+  const { projectId, query, path: searchSubPath } = req.body;
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const { stdout } = await execAsync(`grep -rInI "${query.replace(/"/g, '\\"')}" .`, { cwd: projectDir });
+    const targetDir = searchSubPath ? path.join(projectDir, searchSubPath) : projectDir;
+    
+    // Sanitize searchSubPath to prevent directory traversal
+    if (searchSubPath) {
+      const resolvedTarget = path.resolve(projectDir, searchSubPath);
+      if (!resolvedTarget.startsWith(projectDir)) {
+        throw new Error('Path traversal attempt blocked in search_files');
+      }
+    }
+
+    const { stdout } = await execAsync(`grep -rInI "${query.replace(/"/g, '\\"')}" .`, { cwd: targetDir });
     const lines = stdout.split('\n').filter(l => l.trim());
     const results = lines.map(line => {
-      const [path, lineNo, ...rest] = line.split(':');
-      return { path, line: parseInt(lineNo), content: rest.join(':').trim() };
+      const [filePath, lineNo, ...rest] = line.split(':');
+      // If we searched in a subpath, we should prepend the subpath to the results
+      const finalPath = searchSubPath ? path.join(searchSubPath, filePath) : filePath;
+      return { path: finalPath, line: parseInt(lineNo), content: rest.join(':').trim() };
     });
     res.json({ results });
   } catch (err: any) {
     if (err.code === 1) return res.json({ results: [] });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/delete_file', async (req, res) => {
+  const { projectId, path: filePath, sessionId } = req.body;
+  try {
+    const event = await mutationService.executeMutation({
+      projectId,
+      sessionId: sessionId || 'ai-session',
+      actor: 'ai',
+      type: 'delete',
+      path: filePath,
+      metadata: { correlationId: uuidv4() }
+    });
+    res.json({ success: true, eventId: event.eventId });
+  } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -1148,8 +1265,8 @@ app.post('/api/tools/align_check', async (req, res) => {
   const { projectId, requirement } = req.body;
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const workspacePath = path.join(projectDir, 'WORKSPACE.md');
-    const llmPath = path.join(projectDir, 'LLM.md');
+    const workspacePath = path.join(projectDir, '.bldr/WORKSPACE.md');
+    const llmPath = path.join(projectDir, '.bldr/LLM.md');
     
     let context = '';
     if (existsSync(workspacePath)) context += await fs.readFile(workspacePath, 'utf-8');
@@ -1242,24 +1359,6 @@ app.post('/api/tools/write_file', async (req, res) => {
   }
 });
 
-app.post('/api/tools/delete_file', async (req, res) => {
-  const { projectId, path: filePath, sessionId } = req.body;
-  try {
-    const artifact = await pluginRuntime.executeTool('system.filesystem', {
-      action: 'delete',
-      path: filePath
-    }, {
-      projectId,
-      sessionId: sessionId || 'ai-session',
-      workspacePath: WORKSPACE_ROOT,
-      runtime: { timestamp: Date.now(), environment: 'desktop' }
-    });
-    res.json({ success: true, artifactId: artifact.id });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 app.post('/api/tools/rename_file', async (req, res) => {
   const { projectId, path: oldPath, newPath, sessionId } = req.body;
   try {
@@ -1340,7 +1439,7 @@ app.post('/api/tools/audit_files', async (req, res) => {
     
     // Read LLM.md for architectural context if it exists
     try {
-      auditData.architecture = await fs.readFile(path.join(projectDir, 'LLM.md'), 'utf-8');
+      auditData.architecture = await fs.readFile(path.join(projectDir, '.bldr/LLM.md'), 'utf-8');
     } catch {}
 
     const filesContent = await Promise.all((paths as string[]).map(async (p) => {

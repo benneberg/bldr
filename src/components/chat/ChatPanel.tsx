@@ -248,7 +248,7 @@ export function ChatPanel({
           const llmRes = await fetch(`/api/tools/read_file`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ projectId, path: 'LLM.md' })
+            body: JSON.stringify({ projectId, path: '.bldr/LLM.md' })
           });
           const llmData = await llmRes.json();
           if (llmData.content) {
@@ -298,13 +298,25 @@ export function ChatPanel({
           },
           {
             name: 'search_files',
-            description: 'Search for text across the entire codebase and return file paths with line numbers',
+            description: 'Search for text across the codebase or within a specific path and return file paths with line numbers',
             parameters: {
               type: Type.OBJECT,
               properties: {
-                query: { type: Type.STRING, description: 'Text to search for' }
+                query: { type: Type.STRING, description: 'Text to search for' },
+                path: { type: Type.STRING, description: 'Optional: Specific directory or file to search within' }
               },
               required: ['query']
+            }
+          },
+          {
+            name: 'delete_file',
+            description: 'Remove a file from the project.',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                path: { type: Type.STRING, description: 'Path to file to delete' }
+              },
+              required: ['path']
             }
           },
           {
@@ -365,6 +377,18 @@ export function ChatPanel({
                 risks: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Potential regressions or areas for testing' }
               },
               required: ['summary', 'changes']
+            }
+          },
+          {
+            name: 'format_code',
+            description: 'AI-powered code formatting for a specific file to adhere to common coding style standards.',
+            parameters: {
+              type: Type.OBJECT,
+              properties: { 
+                path: { type: Type.STRING, description: 'Path to the file to format' },
+                content: { type: Type.STRING, description: 'Optional: Current content to format. If not provided, the tool will read the file from disk.' }
+              },
+              required: ['path']
             }
           },
           {
@@ -488,7 +512,7 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
               const name = call.function.name;
               const args = JSON.parse(call.function.arguments);
 
-              if ((name === 'write_file' || name === 'replace_in_file') && dryRunEnabled) {
+              if ((name === 'write_file' || name === 'replace_in_file' || name === 'delete_file') && dryRunEnabled) {
                 const approved = await new Promise<boolean>((resolve) => {
                   setPendingWrite({ call: { name, args }, resolve });
                 });
@@ -563,7 +587,7 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
             const call = part.functionCall;
             if (!call) continue;
 
-            if ((call.name === 'write_file' || call.name === 'replace_in_file') && dryRunEnabled) {
+            if ((call.name === 'write_file' || call.name === 'replace_in_file' || call.name === 'delete_file') && dryRunEnabled) {
               const approved = await new Promise<boolean>((resolve) => {
                 setPendingWrite({ call, resolve });
               });
@@ -702,6 +726,8 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
                  <div className="bg-black/50 p-3 rounded font-mono text-[10px] max-h-40 overflow-y-auto">
                    {pendingWrite.call.name === 'write_file' ? (
                      <pre className="whitespace-pre-wrap">{pendingWrite.call.args.content}</pre>
+                   ) : pendingWrite.call.name === 'delete_file' ? (
+                     <div className="text-red-500 font-bold uppercase italic border-l-2 border-red-500 pl-3 py-2 bg-red-500/10">DELETING FILE: {pendingWrite.call.args.path}</div>
                    ) : (
                      <div className="space-y-2">
                        <div className="text-red-400 border-l border-red-400/50 pl-2 opacity-60">-{pendingWrite.call.args.find}</div>
