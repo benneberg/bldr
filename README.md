@@ -1,41 +1,108 @@
 # bldr — Build Anywhere, Intelligently
 
-**bldr** is an **execution layer for developer intent**, designed for high-density engineering and mobile-first productivity. It transitions development from "typing in an IDE" to "instructing an AI system" that manages full dev infra.
+## Overview
 
-## 🚀 Core Features
+**bldr** is an execution layer for developer intent, designed for high-density engineering and mobile-first productivity. It transitions software development from manual typing to instructing an AI system that manages development infrastructure, workspace files, and tool execution with deterministic mutation controls.
 
-- **Runtime Determinism (Phase 6)**: Centralized mutation authority ensures that every filesystem write is measured, verified, and session-tracked via Git.
-- **Causal History Debugger (CHD)**: Real-time event bus correlates AI actions, Git commits, and runtime errors using a deterministic SQLite audit journal.
-- **CCC Embedded Runtime**: Automated, tiered generation of semantic context artifacts (`WORKSPACE.md`, `LLM.md`, `PKML.md`) for perfect AI comprehension.
-- **Structured Observability**: Integrated telemetry tracks latency, mutation throughput, and event causation across the entire system.
-- **Instruction-First UI**: A mobile-responsive interface where Chat is the IDE and the editor is a secondary tool for inspection, optimized for portrait and landscape modes.
-- **Git-Backed Sessions**: AI changes use transient branches for deterministic undo/redo logic.
-- **Dry Run Protection**: AI-proposed changes are presented as block-based PR summaries for touch-friendly user approval.
-- **Sandbox Terminal**: Integrated shell execution for running builds, lints, and services in real-time.
-- **Real-time Collaboration**: Multi-user presence and editor sync for remote pairing sessions.
+## Requirements
 
-## 🛠 Tech Stack
+- **Node.js**: >= 18.0.0 (supports ES Modules and native TypeScript import flags)
+- **Package Manager**: npm or bun
+- **Operating System**: Linux, macOS, or Windows (WSL recommended)
+- **API Key**: Google Gemini API key (`GEMINI_API_KEY`) for AI functionality
 
-- **Frontend**: React + Vite + Tailwind CSS + Framer Motion
-- **Backend**: Node.js + Express + SQLite (better-sqlite3)
-- **AI**: Multi-provider support (Gemini 3 Flash, MiMo v2.5, GPT-4o) with custom proxy layer
-- **Context**: Code Context Compiler (CCC) methodology
+## Installation
 
-## 📂 Workspace Structure
+1. Clone the repository:
+   ```bash
+   git clone <repository-url>
+   cd bldr
+   ```
 
-bldr workspaces use a flat hierarchy optimized for AI ingestion:
-- `/WORKSPACE.md`: Global inventory of all connected repositories and services.
-- `/LLM.md`: Registry of tech stack conventions and architectural rules.
-- `/PKML.md`: Source of truth for product goals and requirements.
-- `/services/{repo-name}`: The actual codebase for each attached repository.
+2. Install dependencies:
+   ```bash
+   npm install
+   ```
 
-## 📥 Getting Started
+3. Configure environment variables:
+   ```bash
+   cp .env.example .env
+   # Add your GEMINI_API_KEY to .env
+   ```
 
-1. **Create a Workspace**: Start by naming your project.
-2. **Attach Repositories**: Import one or more repositories via GitHub URL.
-3. **Chat and Code**: Ask the AI to build features. It will use the generated context to understand the relationships between your services.
-4. **Preview**: Verify your changes in the Live Preview tab.
+## Configuration
 
-## 🌍 Deployment
+Configuration is managed via environment variables and configuration files:
 
-For instructions on how to deploy this application to **Railway** with persistent storage, please refer to [RAILWAY.md](./RAILWAY.md).
+- `GEMINI_API_KEY`: API key for Google Gemini model orchestration.
+- `PORT`: Server port (defaults to `3000`).
+- `WORKSPACE_ROOT`: Directory where user project workspaces are stored (defaults to `./workspace`).
+- `DB_PATH`: SQLite database file path (defaults to `./mimo.db`).
+
+## Usage
+
+### Development Mode
+
+Start the full-stack Express server with Vite middleware:
+```bash
+npm run dev
+```
+Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+### Key Workflows
+
+- **AI Chat & Tools**: Send prompts in Chat panel to create, read, search (`search_files`), and delete (`delete_file`) files.
+- **Dry-Run Approvals**: Review AI-proposed file creations, replacements, and deletions before committing them to disk.
+- **Tool Inspector**: Monitor real-time execution traces, SQLite mutation logs, and artifact outputs.
+- **Live Preview**: Preview web applications running inside the workspace with syntax-highlighted code inspection.
+
+## Testing
+
+UNSET
+
+*Note: Automated test suite is currently UNSET in package.json. Run type verification with `npm run lint`.*
+
+## Build
+
+Compile the client single-page application:
+```bash
+npm run build
+```
+The compiled assets will be written to the `dist/` directory.
+
+Run type-checking:
+```bash
+npm run lint
+```
+
+## Deployment
+
+### Container / Production Server
+
+Run the production server (serves static `dist/` assets with Express API endpoints):
+```bash
+npm run start
+```
+
+### Railway Deployment
+
+For instructions on deploying bldr to Railway with persistent volume mounting for `/app/workspace` and `/app/mimo.db`, see [RAILWAY.md](./RAILWAY.md).
+
+## Repository Structure
+
+```
+.
+├── server.ts                    # Backend Express & Socket.io server, API routes, tool endpoints
+├── index.html                   # HTML entry point for Vite application
+├── vite.config.ts               # Vite bundler configuration
+├── tsconfig.json                # TypeScript compiler options
+├── package.json                 # Project manifest and scripts
+├── src/
+│   ├── main.tsx                 # React application mount point
+│   ├── App.tsx                  # Root layout, panel state, and socket listeners
+│   ├── components/              # UI components (ChatPanel, ToolInspector, FilesPanel, etc.)
+│   ├── services/                # Backend & core services (WorkspaceMutationService, Telemetry, PluginRuntime)
+│   └── types/                   # TypeScript interfaces (events, plugins)
+├── workspace/                   # Local storage directory for user projects
+└── mimo.db                      # SQLite database for audit journal and traces
+```
