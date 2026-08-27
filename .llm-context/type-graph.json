@@ -1,0 +1,168 @@
+{
+  "_meta": {
+    "generated": "2026-08-27 10:56 UTC",
+    "total_types": 23,
+    "note": "TypeScript type cross-reference. used_in lists files that explicitly import each type."
+  },
+  "types": {
+    "CallOptions": {
+      "defined_in": "src/lib/mimo.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "ChatMessage": {
+      "defined_in": "src/lib/mimo.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/components/chat/ChatPanel.tsx"
+      ]
+    },
+    "ChatResponse": {
+      "defined_in": "src/lib/mimo.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "DebugEvent": {
+      "defined_in": "src/types.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/components/panels/DebuggerPanel.tsx"
+      ]
+    },
+    "DebugEventType": {
+      "defined_in": "src/types.ts",
+      "kind": "type",
+      "used_in": []
+    },
+    "DomainEventType": {
+      "defined_in": "src/types/events.ts",
+      "kind": "enum",
+      "used_in": [
+        "server.ts",
+        "src/services/PluginRuntime.ts",
+        "src/services/WorkspaceMutationService.ts",
+        "src/types/plugins.ts"
+      ]
+    },
+    "EventCategory": {
+      "defined_in": "src/types/events.ts",
+      "kind": "enum",
+      "used_in": [
+        "server.ts",
+        "src/services/PluginRuntime.ts",
+        "src/services/TelemetryService.ts",
+        "src/services/WorkspaceMutationService.ts"
+      ]
+    },
+    "FileEntry": {
+      "defined_in": "src/types.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/components/panels/FilesPanel.tsx"
+      ]
+    },
+    "Message": {
+      "defined_in": "src/types.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/App.tsx",
+        "src/components/chat/ChatPanel.tsx"
+      ]
+    },
+    "ModelTier": {
+      "defined_in": "src/lib/providers.ts",
+      "kind": "type",
+      "used_in": [
+        "src/components/chat/ChatPanel.tsx"
+      ]
+    },
+    "MutationIntent": {
+      "defined_in": "src/services/WorkspaceMutationService.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "Plugin": {
+      "defined_in": "src/types/plugins.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/services/PluginRuntime.ts",
+        "src/services/plugins/FilesystemPlugin.ts",
+        "src/services/plugins/MiMoPlugin.ts"
+      ]
+    },
+    "PluginArtifact": {
+      "defined_in": "src/types/plugins.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/services/MiMoAdapter.ts",
+        "src/services/PluginRuntime.ts",
+        "src/services/plugins/FilesystemPlugin.ts",
+        "src/services/plugins/MiMoPlugin.ts"
+      ]
+    },
+    "Project": {
+      "defined_in": "src/types.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/App.tsx"
+      ]
+    },
+    "Provider": {
+      "defined_in": "src/lib/providers.ts",
+      "kind": "type",
+      "used_in": [
+        "src/components/chat/ChatPanel.tsx"
+      ]
+    },
+    "ProviderConfig": {
+      "defined_in": "src/lib/providers.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "RuntimeEvent": {
+      "defined_in": "src/types/events.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/services/TelemetryService.ts",
+        "src/services/WorkspaceMutationService.ts"
+      ]
+    },
+    "ToolCall": {
+      "defined_in": "src/lib/mimo.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "ToolContext": {
+      "defined_in": "src/types/plugins.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/services/MiMoAdapter.ts",
+        "src/services/PluginRuntime.ts",
+        "src/services/plugins/FilesystemPlugin.ts",
+        "src/services/plugins/MiMoPlugin.ts"
+      ]
+    },
+    "ToolDefinition": {
+      "defined_in": "src/lib/mimo.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "ToolTraceEvent": {
+      "defined_in": "src/types/plugins.ts",
+      "kind": "interface",
+      "used_in": []
+    },
+    "TransportEventType": {
+      "defined_in": "src/types/events.ts",
+      "kind": "enum",
+      "used_in": []
+    },
+    "TreeNode": {
+      "defined_in": "src/types.ts",
+      "kind": "interface",
+      "used_in": [
+        "src/components/panels/FilesPanel.tsx"
+      ]
+    }
+  }
+}

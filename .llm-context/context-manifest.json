@@ -1,0 +1,171 @@
+{
+  "_meta": {
+    "generated": "2026-08-27 10:56 UTC",
+    "note": "Read this file first to decide which artifacts to include in your context window. estimated_tokens is chars/4 \u2014 a rough guide only. recommended_for lists task types each artifact is most useful for."
+  },
+  "artifacts": [
+    {
+      "filename": "call-graph.json",
+      "size_bytes": 3519,
+      "estimated_tokens": 879,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.8405874
+    },
+    {
+      "filename": "capabilities.json",
+      "size_bytes": 20434,
+      "estimated_tokens": 5108,
+      "description": "Semantic capability groups \u2014 what this service owns and exposes",
+      "recommended_for": [
+        "architecture",
+        "capabilities",
+        "domain"
+      ],
+      "last_updated": 1787828187.0976882
+    },
+    {
+      "filename": "change-surface.json",
+      "size_bytes": 8981,
+      "estimated_tokens": 2245,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.8981178
+    },
+    {
+      "filename": "dependency-graph.md",
+      "size_bytes": 108,
+      "estimated_tokens": 27,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.8528762
+    },
+    {
+      "filename": "dependency-graph.txt",
+      "size_bytes": 147,
+      "estimated_tokens": 36,
+      "description": "Internal module dependency relationships",
+      "recommended_for": [
+        "dependencies",
+        "impact-analysis",
+        "refactoring"
+      ],
+      "last_updated": 1787828186.837101
+    },
+    {
+      "filename": "entry-points.json",
+      "size_bytes": 103,
+      "estimated_tokens": 25,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.8006785
+    },
+    {
+      "filename": "env-shape.txt",
+      "size_bytes": 655,
+      "estimated_tokens": 163,
+      "description": "Environment variables and configuration shape",
+      "recommended_for": [
+        "configuration",
+        "deployment",
+        "environment"
+      ],
+      "last_updated": 1787828186.9048927
+    },
+    {
+      "filename": "external-dependencies.json",
+      "size_bytes": 2735,
+      "estimated_tokens": 683,
+      "description": "External services, APIs, and databases this repo depends on",
+      "recommended_for": [
+        "dependencies",
+        "integration",
+        "architecture"
+      ],
+      "last_updated": 1787828187.0932004
+    },
+    {
+      "filename": "package.json",
+      "size_bytes": 1733,
+      "estimated_tokens": 433,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.905315
+    },
+    {
+      "filename": "public-api.txt",
+      "size_bytes": 1537,
+      "estimated_tokens": 384,
+      "description": "Public-facing API surface extracted from source",
+      "recommended_for": [
+        "api",
+        "integration"
+      ],
+      "last_updated": 1787828186.7996864
+    },
+    {
+      "filename": "recent-commits.txt",
+      "size_bytes": 23,
+      "estimated_tokens": 5,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.9108162
+    },
+    {
+      "filename": "routes.txt",
+      "size_bytes": 1838,
+      "estimated_tokens": 459,
+      "description": "HTTP API routes with methods and handlers",
+      "recommended_for": [
+        "api",
+        "endpoints",
+        "routing"
+      ],
+      "last_updated": 1787828186.8438842
+    },
+    {
+      "filename": "symbol-index.json",
+      "size_bytes": 11636,
+      "estimated_tokens": 2909,
+      "description": "All public functions, classes, types with file locations",
+      "recommended_for": [
+        "symbol-lookup",
+        "function-search",
+        "refactoring"
+      ],
+      "last_updated": 1787828186.7832904
+    },
+    {
+      "filename": "tree.txt",
+      "size_bytes": 2394,
+      "estimated_tokens": 598,
+      "description": "Full directory structure of the repository",
+      "recommended_for": [
+        "navigation",
+        "structure"
+      ],
+      "last_updated": 1787828186.7089365
+    },
+    {
+      "filename": "type-graph.json",
+      "size_bytes": 4210,
+      "estimated_tokens": 1052,
+      "description": "Generated artifact",
+      "recommended_for": [],
+      "last_updated": 1787828186.8541396
+    },
+    {
+      "filename": "types-extracted.ts",
+      "size_bytes": 6052,
+      "estimated_tokens": 1513,
+      "description": "TypeScript type definitions and interfaces",
+      "recommended_for": [
+        "types",
+        "schema",
+        "typescript"
+      ],
+      "last_updated": 1787828186.801656
+    }
+  ],
+  "total_estimated_tokens": 16519
+}

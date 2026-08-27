@@ -1,0 +1,57 @@
+# Public API (function signatures)
+# Generated: 2026-08-27 10:56 UTC
+
+
+## get-pip.py
+  def include_setuptools(args)
+  def include_wheel(args)
+  def determine_pip_install_arguments()
+  def monkeypatch_for_cert(tmpdir)
+  def bootstrap(tmpdir)
+  def main()
+
+## src/lib/mimo.ts
+  function callAI(options: CallOptions): Promise<ChatResponse>
+
+## src/components/panels/FilesPanel.tsx
+  function FilesPanel({ 
+  projectId, 
+  onExplain, 
+  onReview,
+  sandboxErrors,
+  socket
+}: FilesPanelProps)
+
+## src/components/panels/FileManagementMenu.tsx
+  function FileManagementMenu({ projectId, onImportSuccess }: FileManagementMenuProps)
+
+## src/components/panels/InfoPanel.tsx
+  function InfoPanel({ onClose }: { onClose: ()
+
+## src/components/panels/DebuggerPanel.tsx
+  function DebuggerPanel({ projectId, socket }: DebuggerPanelProps)
+
+## src/components/panels/Common.tsx
+  function TabButton({ active, onClick, icon, label }: { active: boolean, onClick: ()
+  function ImportPanel({ onImport, isImporting }: { onImport: (url: string, name: string)
+
+## src/components/arch/ArchitecturePanel.tsx
+  function ArchitecturePanel({ projectId }: { projectId: string })
+
+## src/components/chat/ChatPanel.tsx
+  function ChatPanel({ 
+  projectId, 
+  messages,
+  setMessages,
+  planningMode,
+  setPlanningMode,
+  explanationRequest,
+  onExplanated,
+  terminalOutput,
+  setTerminalOutput
+}: { 
+  projectId: string;
+  messages: Message[];
+  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  planningMode: boolean;
+  setPlanningMode: (val: boolean)

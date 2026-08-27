@@ -1,0 +1,179 @@
+{
+  "_meta": {
+    "generated": "2026-08-27 10:56 UTC",
+    "total_functions": 41,
+    "connected_functions": 18,
+    "depth": 2,
+    "note": "Shows which functions call which others (2-level depth). Only includes functions with at least one internal connection. Use with symbol-index.json to trace call paths."
+  },
+  "graph": {
+    "calculateHash": {
+      "file": "server.ts",
+      "line": 280,
+      "called_by": [
+        "for",
+        "processSyncQueue"
+      ]
+    },
+    "callAI": {
+      "file": "src/lib/mimo.ts",
+      "line": 91,
+      "called_by": [
+        "if",
+        "while"
+      ]
+    },
+    "emitDebugEvent": {
+      "file": "server.ts",
+      "line": 235,
+      "calls": [
+        "logEvent",
+        "run"
+      ],
+      "called_by": [
+        "for",
+        "processSyncQueue"
+      ]
+    },
+    "ensureRecentSync": {
+      "file": "server.ts",
+      "line": 87,
+      "calls": [
+        "forceFileSync"
+      ]
+    },
+    "for": {
+      "file": "src/components/chat/ChatPanel.tsx",
+      "line": 511,
+      "calls": [
+        "calculateHash",
+        "emitDebugEvent",
+        "generateProjectContext",
+        "run",
+        "sanitizePath"
+      ]
+    },
+    "forceFileSync": {
+      "file": "server.ts",
+      "line": 1180,
+      "calls": [
+        "logEvent",
+        "run"
+      ],
+      "called_by": [
+        "ensureRecentSync",
+        "if"
+      ]
+    },
+    "generateProjectContext": {
+      "file": "server.ts",
+      "line": 359,
+      "called_by": [
+        "for",
+        "processSyncQueue"
+      ]
+    },
+    "getSymbol": {
+      "file": "src/services/cccService.ts",
+      "line": 119,
+      "calls": [
+        "query"
+      ]
+    },
+    "if": {
+      "file": "src/components/chat/ChatPanel.tsx",
+      "line": 833,
+      "calls": [
+        "callAI",
+        "forceFileSync",
+        "logEvent",
+        "run",
+        "sanitizePath"
+      ]
+    },
+    "logEvent": {
+      "file": "src/services/TelemetryService.ts",
+      "line": 8,
+      "calls": [
+        "run"
+      ],
+      "called_by": [
+        "emitDebugEvent",
+        "forceFileSync",
+        "if",
+        "startServer"
+      ]
+    },
+    "processSyncQueue": {
+      "file": "server.ts",
+      "line": 296,
+      "calls": [
+        "calculateHash",
+        "emitDebugEvent",
+        "generateProjectContext",
+        "run"
+      ],
+      "called_by": [
+        "startServer"
+      ]
+    },
+    "query": {
+      "file": "src/services/cccService.ts",
+      "line": 92,
+      "called_by": [
+        "getSymbol"
+      ]
+    },
+    "registerPlugin": {
+      "file": "src/services/PluginRuntime.ts",
+      "line": 14,
+      "called_by": [
+        "startServer"
+      ]
+    },
+    "run": {
+      "file": "src/services/cccService.ts",
+      "line": 38,
+      "called_by": [
+        "emitDebugEvent",
+        "for",
+        "forceFileSync",
+        "if",
+        "logEvent",
+        "processSyncQueue"
+      ]
+    },
+    "sanitizePath": {
+      "file": "server.ts",
+      "line": 471,
+      "called_by": [
+        "for",
+        "if",
+        "switch"
+      ]
+    },
+    "startServer": {
+      "file": "server.ts",
+      "line": 1771,
+      "calls": [
+        "logEvent",
+        "processSyncQueue",
+        "registerPlugin"
+      ]
+    },
+    "switch": {
+      "file": "src/components/panels/DebuggerPanel.tsx",
+      "line": 66,
+      "calls": [
+        "sanitizePath"
+      ]
+    },
+    "while": {
+      "file": "src/components/chat/ChatPanel.tsx",
+      "line": 481,
+      "calls": [
+        "callAI"
+      ]
+    }
+  }
+}

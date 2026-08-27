@@ -1,0 +1,394 @@
+{
+  "_meta": {
+    "generated": "2026-08-27 10:56 UTC",
+    "total_files": 27,
+    "scored_files": 27,
+    "weights": {
+      "fan_in": 0.4,
+      "recency": 0.25,
+      "pattern_density": 0.25,
+      "size": 0.1
+    },
+    "note": "Files ranked by likelihood of needing edits when implementing a change. fan_in=centrality, recency=recent activity, pattern_density=business logic density, size=inverse file size."
+  },
+  "files": [
+    {
+      "path": "src/services/TelemetryService.ts",
+      "score": 0.6463,
+      "imported_by_count": 3,
+      "days_since_modified": 0.0,
+      "pattern_hits": 1,
+      "factors": {
+        "fan_in": 0.429,
+        "recency": 0.5,
+        "pattern_density": 1.0,
+        "size": 0.999
+      },
+      "rank": 1
+    },
+    {
+      "path": "src/lib/mimo.ts",
+      "score": 0.6249,
+      "imported_by_count": 7,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 1.0,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.999
+      },
+      "rank": 2
+    },
+    {
+      "path": "src/services/cccService.ts",
+      "score": 0.5891,
+      "imported_by_count": 2,
+      "days_since_modified": 0.0,
+      "pattern_hits": 1,
+      "factors": {
+        "fan_in": 0.286,
+        "recency": 0.5,
+        "pattern_density": 1.0,
+        "size": 0.999
+      },
+      "rank": 3
+    },
+    {
+      "path": "src/services/WorkspaceMutationService.ts",
+      "score": 0.5891,
+      "imported_by_count": 2,
+      "days_since_modified": 0.0,
+      "pattern_hits": 1,
+      "factors": {
+        "fan_in": 0.286,
+        "recency": 0.5,
+        "pattern_density": 1.0,
+        "size": 0.998
+      },
+      "rank": 4
+    },
+    {
+      "path": "src/services/InspectorService.ts",
+      "score": 0.5321,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 1,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 1.0,
+        "size": 0.999
+      },
+      "rank": 5
+    },
+    {
+      "path": "src/types/events.ts",
+      "score": 0.5107,
+      "imported_by_count": 5,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.714,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 6
+    },
+    {
+      "path": "src/types.ts",
+      "score": 0.4535,
+      "imported_by_count": 4,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.571,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 7
+    },
+    {
+      "path": "src/types/plugins.ts",
+      "score": 0.4535,
+      "imported_by_count": 4,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.571,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 8
+    },
+    {
+      "path": "src/lib/providers.ts",
+      "score": 0.3964,
+      "imported_by_count": 3,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.429,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 9
+    },
+    {
+      "path": "src/services/MiMoAdapter.ts",
+      "score": 0.3392,
+      "imported_by_count": 2,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.286,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.999
+      },
+      "rank": 10
+    },
+    {
+      "path": "src/App.tsx",
+      "score": 0.3381,
+      "imported_by_count": 2,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.286,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.988
+      },
+      "rank": 11
+    },
+    {
+      "path": "src/services/plugins/MiMoPlugin.ts",
+      "score": 0.2821,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 12
+    },
+    {
+      "path": "src/services/plugins/FilesystemPlugin.ts",
+      "score": 0.2821,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 13
+    },
+    {
+      "path": "src/services/PluginRuntime.ts",
+      "score": 0.282,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.999
+      },
+      "rank": 14
+    },
+    {
+      "path": "src/components/panels/InfoPanel.tsx",
+      "score": 0.2819,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.998
+      },
+      "rank": 15
+    },
+    {
+      "path": "src/components/panels/Common.tsx",
+      "score": 0.2819,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.997
+      },
+      "rank": 16
+    },
+    {
+      "path": "src/components/arch/ArchitecturePanel.tsx",
+      "score": 0.2819,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.998
+      },
+      "rank": 17
+    },
+    {
+      "path": "src/components/ToolInspector.tsx",
+      "score": 0.2818,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.996
+      },
+      "rank": 18
+    },
+    {
+      "path": "src/components/panels/FileManagementMenu.tsx",
+      "score": 0.2818,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.997
+      },
+      "rank": 19
+    },
+    {
+      "path": "src/components/panels/DebuggerPanel.tsx",
+      "score": 0.2818,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.996
+      },
+      "rank": 20
+    },
+    {
+      "path": "src/components/PluginOutputPanel.tsx",
+      "score": 0.281,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.989
+      },
+      "rank": 21
+    },
+    {
+      "path": "src/components/panels/FilesPanel.tsx",
+      "score": 0.2809,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.988
+      },
+      "rank": 22
+    },
+    {
+      "path": "src/components/chat/ChatPanel.tsx",
+      "score": 0.2805,
+      "imported_by_count": 1,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.143,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.983
+      },
+      "rank": 23
+    },
+    {
+      "path": "vite.config.ts",
+      "score": 0.225,
+      "imported_by_count": 0,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.0,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 24
+    },
+    {
+      "path": "src/main.tsx",
+      "score": 0.225,
+      "imported_by_count": 0,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.0,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 1.0
+      },
+      "rank": 25
+    },
+    {
+      "path": "server.ts",
+      "score": 0.2222,
+      "imported_by_count": 0,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.0,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.972
+      },
+      "rank": 26
+    },
+    {
+      "path": "get-pip.py",
+      "score": 0.125,
+      "imported_by_count": 0,
+      "days_since_modified": 0.0,
+      "pattern_hits": 0,
+      "factors": {
+        "fan_in": 0.0,
+        "recency": 0.5,
+        "pattern_density": 0.0,
+        "size": 0.0
+      },
+      "rank": 27
+    }
+  ]
+}

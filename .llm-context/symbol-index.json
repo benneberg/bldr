@@ -1,0 +1,518 @@
+{
+  "_meta": {
+    "generated": "2026-08-27 10:56 UTC",
+    "total_symbols": 102
+  },
+  "symbols": {
+    "GET /api/projects": {
+      "file": "server.ts",
+      "line": 483,
+      "kind": "route"
+    },
+    "GET /api/debug/db": {
+      "file": "server.ts",
+      "line": 488,
+      "kind": "route"
+    },
+    "GET /api/debug/runtime": {
+      "file": "server.ts",
+      "line": 499,
+      "kind": "route"
+    },
+    "GET /api/debug/queues": {
+      "file": "server.ts",
+      "line": 512,
+      "kind": "route"
+    },
+    "GET /api/debug/events": {
+      "file": "server.ts",
+      "line": 519,
+      "kind": "route"
+    },
+    "GET /api/inspector/traces": {
+      "file": "server.ts",
+      "line": 527,
+      "kind": "route"
+    },
+    "GET /api/inspector/artifacts": {
+      "file": "server.ts",
+      "line": 537,
+      "kind": "route"
+    },
+    "GET /api/debug/metrics": {
+      "file": "server.ts",
+      "line": 566,
+      "kind": "route"
+    },
+    "GET /api/debug/storage": {
+      "file": "server.ts",
+      "line": 574,
+      "kind": "route"
+    },
+    "GET /api/debug/files/:projectId": {
+      "file": "server.ts",
+      "line": 583,
+      "kind": "route"
+    },
+    "POST /api/tools/format_code": {
+      "file": "server.ts",
+      "line": 594,
+      "kind": "route"
+    },
+    "GET /api/proxy/:projectId/*": {
+      "file": "server.ts",
+      "line": 634,
+      "kind": "route"
+    },
+    "GET /health": {
+      "file": "server.ts",
+      "line": 708,
+      "kind": "route"
+    },
+    "POST /api/projects": {
+      "file": "server.ts",
+      "line": 483,
+      "kind": "route"
+    },
+    "POST /api/ccc/run": {
+      "file": "server.ts",
+      "line": 743,
+      "kind": "route"
+    },
+    "POST /api/ccc/query": {
+      "file": "server.ts",
+      "line": 766,
+      "kind": "route"
+    },
+    "POST /api/ai": {
+      "file": "server.ts",
+      "line": 777,
+      "kind": "route"
+    },
+    "GET /api/projects/:projectId/chat": {
+      "file": "server.ts",
+      "line": 824,
+      "kind": "route"
+    },
+    "POST /api/projects/:projectId/chat": {
+      "file": "server.ts",
+      "line": 824,
+      "kind": "route"
+    },
+    "GET /api/projects/:projectId/repositories": {
+      "file": "server.ts",
+      "line": 839,
+      "kind": "route"
+    },
+    "POST /api/tools/search_files": {
+      "file": "server.ts",
+      "line": 848,
+      "kind": "route"
+    },
+    "POST /api/tools/delete_file": {
+      "file": "server.ts",
+      "line": 877,
+      "kind": "route"
+    },
+    "POST /api/tools/replace_in_file": {
+      "file": "server.ts",
+      "line": 894,
+      "kind": "route"
+    },
+    "POST /api/import/github": {
+      "file": "server.ts",
+      "line": 931,
+      "kind": "route"
+    },
+    "POST /api/projects/:projectId/upload": {
+      "file": "server.ts",
+      "line": 1030,
+      "kind": "route"
+    },
+    "POST /api/import/zip": {
+      "file": "server.ts",
+      "line": 1076,
+      "kind": "route"
+    },
+    "GET /api/projects/:projectId/export": {
+      "file": "server.ts",
+      "line": 1145,
+      "kind": "route"
+    },
+    "POST /api/projects/:projectId/reset-sync": {
+      "file": "server.ts",
+      "line": 1168,
+      "kind": "route"
+    },
+    "GET /api/files/:projectId": {
+      "file": "server.ts",
+      "line": 1231,
+      "kind": "route"
+    },
+    "GET /api/files/:projectId/content": {
+      "file": "server.ts",
+      "line": 1252,
+      "kind": "route"
+    },
+    "POST /api/tools/align_check": {
+      "file": "server.ts",
+      "line": 1264,
+      "kind": "route"
+    },
+    "POST /api/tools/generate_pkml": {
+      "file": "server.ts",
+      "line": 1287,
+      "kind": "route"
+    },
+    "POST /api/tools/analyze_file": {
+      "file": "server.ts",
+      "line": 1305,
+      "kind": "route"
+    },
+    "POST /api/tools/read_file": {
+      "file": "server.ts",
+      "line": 1331,
+      "kind": "route"
+    },
+    "POST /api/tools/write_file": {
+      "file": "server.ts",
+      "line": 1342,
+      "kind": "route"
+    },
+    "POST /api/tools/rename_file": {
+      "file": "server.ts",
+      "line": 1362,
+      "kind": "route"
+    },
+    "POST /api/tools/generate_image": {
+      "file": "server.ts",
+      "line": 1381,
+      "kind": "route"
+    },
+    "POST /api/tools/generate_video": {
+      "file": "server.ts",
+      "line": 1399,
+      "kind": "route"
+    },
+    "POST /api/tools/search_code": {
+      "file": "server.ts",
+      "line": 1417,
+      "kind": "route"
+    },
+    "POST /api/tools/audit_files": {
+      "file": "server.ts",
+      "line": 1434,
+      "kind": "route"
+    },
+    "POST /api/tools/analyze_dependencies": {
+      "file": "server.ts",
+      "line": 1461,
+      "kind": "route"
+    },
+    "POST /api/tools/get_ccc_status": {
+      "file": "server.ts",
+      "line": 1524,
+      "kind": "route"
+    },
+    "POST /api/tools/run_shell": {
+      "file": "server.ts",
+      "line": 1539,
+      "kind": "route"
+    },
+    "POST /api/tools/list_files": {
+      "file": "server.ts",
+      "line": 1564,
+      "kind": "route"
+    },
+    "POST /api/git/init": {
+      "file": "server.ts",
+      "line": 1575,
+      "kind": "route"
+    },
+    "POST /api/git/status": {
+      "file": "server.ts",
+      "line": 1586,
+      "kind": "route"
+    },
+    "GET /api/git/gitignore/:projectId": {
+      "file": "server.ts",
+      "line": 1629,
+      "kind": "route"
+    },
+    "POST /api/git/gitignore": {
+      "file": "server.ts",
+      "line": 1629,
+      "kind": "route"
+    },
+    "POST /api/git/commit": {
+      "file": "server.ts",
+      "line": 1655,
+      "kind": "route"
+    },
+    "POST /api/git/push": {
+      "file": "server.ts",
+      "line": 1680,
+      "kind": "route"
+    },
+    "GET /api/debug/events/:projectId": {
+      "file": "server.ts",
+      "line": 1691,
+      "kind": "route"
+    },
+    "POST /api/debug/report_error": {
+      "file": "server.ts",
+      "line": 1702,
+      "kind": "route"
+    },
+    "GET /preview/:projectId/*": {
+      "file": "server.ts",
+      "line": 1715,
+      "kind": "route"
+    },
+    "GET *": {
+      "file": "server.ts",
+      "line": 13,
+      "kind": "route"
+    },
+    "Project": {
+      "file": "src/types.ts",
+      "line": 1,
+      "kind": "interface"
+    },
+    "FileEntry": {
+      "file": "src/types.ts",
+      "line": 8,
+      "kind": "interface"
+    },
+    "Message": {
+      "file": "src/types.ts",
+      "line": 14,
+      "kind": "interface"
+    },
+    "TreeNode": {
+      "file": "src/types.ts",
+      "line": 30,
+      "kind": "interface"
+    },
+    "DebugEvent": {
+      "file": "src/types.ts",
+      "line": 46,
+      "kind": "interface"
+    },
+    "DebugEventType": {
+      "file": "src/types.ts",
+      "line": 38,
+      "kind": "type"
+    },
+    "ToolContext": {
+      "file": "src/types/plugins.ts",
+      "line": 3,
+      "kind": "interface"
+    },
+    "PluginArtifact": {
+      "file": "src/components/PluginOutputPanel.tsx",
+      "line": 21,
+      "kind": "interface"
+    },
+    "Plugin": {
+      "file": "src/types/plugins.ts",
+      "line": 31,
+      "kind": "interface"
+    },
+    "ToolTraceEvent": {
+      "file": "src/types/plugins.ts",
+      "line": 43,
+      "kind": "interface"
+    },
+    "RuntimeEvent": {
+      "file": "src/types/events.ts",
+      "line": 29,
+      "kind": "interface"
+    },
+    "EventCategory": {
+      "file": "src/types/events.ts",
+      "line": 1,
+      "kind": "enum"
+    },
+    "DomainEventType": {
+      "file": "src/types/events.ts",
+      "line": 8,
+      "kind": "enum"
+    },
+    "TransportEventType": {
+      "file": "src/types/events.ts",
+      "line": 23,
+      "kind": "enum"
+    },
+    "MiMoAdapter": {
+      "file": "src/services/MiMoAdapter.ts",
+      "line": 4,
+      "kind": "class"
+    },
+    "PluginRuntime": {
+      "file": "src/services/PluginRuntime.ts",
+      "line": 7,
+      "kind": "class"
+    },
+    "TelemetryService": {
+      "file": "src/services/TelemetryService.ts",
+      "line": 6,
+      "kind": "class"
+    },
+    "InspectorService": {
+      "file": "src/services/InspectorService.ts",
+      "line": 3,
+      "kind": "class"
+    },
+    "CCCService": {
+      "file": "src/services/cccService.ts",
+      "line": 8,
+      "kind": "class"
+    },
+    "WorkspaceMutationService": {
+      "file": "src/services/WorkspaceMutationService.ts",
+      "line": 27,
+      "kind": "class"
+    },
+    "MutationIntent": {
+      "file": "src/services/WorkspaceMutationService.ts",
+      "line": 15,
+      "kind": "interface"
+    },
+    "MiMoPlugin": {
+      "file": "src/services/plugins/MiMoPlugin.ts",
+      "line": 4,
+      "kind": "class"
+    },
+    "FilesystemPlugin": {
+      "file": "src/services/plugins/FilesystemPlugin.ts",
+      "line": 5,
+      "kind": "class"
+    },
+    "ProviderConfig": {
+      "file": "src/lib/providers.ts",
+      "line": 11,
+      "kind": "interface"
+    },
+    "Provider": {
+      "file": "src/lib/providers.ts",
+      "line": 8,
+      "kind": "type"
+    },
+    "ModelTier": {
+      "file": "src/lib/providers.ts",
+      "line": 9,
+      "kind": "type"
+    },
+    "TimeoutError": {
+      "file": "src/lib/mimo.ts",
+      "line": 64,
+      "kind": "class"
+    },
+    "ProxyError": {
+      "file": "src/lib/mimo.ts",
+      "line": 71,
+      "kind": "class"
+    },
+    "ChatMessage": {
+      "file": "src/lib/mimo.ts",
+      "line": 10,
+      "kind": "interface"
+    },
+    "ToolDefinition": {
+      "file": "src/lib/mimo.ts",
+      "line": 15,
+      "kind": "interface"
+    },
+    "ToolCall": {
+      "file": "src/lib/mimo.ts",
+      "line": 24,
+      "kind": "interface"
+    },
+    "ChatResponse": {
+      "file": "src/lib/mimo.ts",
+      "line": 33,
+      "kind": "interface"
+    },
+    "CallOptions": {
+      "file": "src/lib/mimo.ts",
+      "line": 50,
+      "kind": "interface"
+    },
+    "callAI": {
+      "file": "src/lib/mimo.ts",
+      "line": 91,
+      "kind": "function"
+    },
+    "ToolEvent": {
+      "file": "src/components/ToolInspector.tsx",
+      "line": 21,
+      "kind": "interface"
+    },
+    "FilesPanelProps": {
+      "file": "src/components/panels/FilesPanel.tsx",
+      "line": 33,
+      "kind": "interface"
+    },
+    "FileTreeNodeProps": {
+      "file": "src/components/panels/FilesPanel.tsx",
+      "line": 664,
+      "kind": "interface"
+    },
+    "FilesPanel": {
+      "file": "src/components/panels/FilesPanel.tsx",
+      "line": 41,
+      "kind": "function"
+    },
+    "FileManagementMenuProps": {
+      "file": "src/components/panels/FileManagementMenu.tsx",
+      "line": 13,
+      "kind": "interface"
+    },
+    "FileManagementMenu": {
+      "file": "src/components/panels/FileManagementMenu.tsx",
+      "line": 18,
+      "kind": "function"
+    },
+    "InfoPanel": {
+      "file": "src/components/panels/InfoPanel.tsx",
+      "line": 4,
+      "kind": "function"
+    },
+    "DebuggerPanelProps": {
+      "file": "src/components/panels/DebuggerPanel.tsx",
+      "line": 19,
+      "kind": "interface"
+    },
+    "DebuggerPanel": {
+      "file": "src/components/panels/DebuggerPanel.tsx",
+      "line": 24,
+      "kind": "function"
+    },
+    "TabButton": {
+      "file": "src/components/panels/Common.tsx",
+      "line": 5,
+      "kind": "function"
+    },
+    "ImportPanel": {
+      "file": "src/components/panels/Common.tsx",
+      "line": 20,
+      "kind": "function"
+    },
+    "ArchitecturePanel": {
+      "file": "src/components/arch/ArchitecturePanel.tsx",
+      "line": 5,
+      "kind": "function"
+    },
+    "ChatMessageItemProps": {
+      "file": "src/components/chat/ChatPanel.tsx",
+      "line": 39,
+      "kind": "interface"
+    },
+    "ChatPanel": {
+      "file": "src/components/chat/ChatPanel.tsx",
+      "line": 158,
+      "kind": "function"
+    }
+  }
+}
