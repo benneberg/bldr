@@ -1,5 +1,28 @@
 # bldr — Build Anywhere, Intelligently
 
+> Execution layer for developer intent—enforcing single-mutation authority, event-sourced audit journaling, and deterministic dry-run diffs before any disk commit.
+
+[![CI Status](https://github.com/benneberg/bldr/actions/workflows/ci.yml/badge.svg)](https://github.com/benneberg/bldr/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+---
+
+## Status & Operational Scope
+
+> **Status:** `● Built`
+> **Deployment Target:** Developer Tooling / Local Execution Engine / AI-Assisted Tooling
+
+---
+
+## Architectural Overview
+
+Designed to give deterministic, auditable control over programmatic or AI-driven code modifications:
+- **Single Mutation Authority:** The exclusive system layer permitted to execute writes against the local filesystem.
+- **Event-Sourced SQLite Journal:** Records every file mutation with explicit causation IDs, correlation IDs, session IDs, and replay flags.
+- **Git Session Branching:** Automatically branches git sessions per distinct AI interaction context.
+- **Deterministic Dry-Run Diffs:** Validates and outputs explicit diff structures before committing mutations to disk.
+
+
 ## Overview
 
 **bldr** is an execution layer for developer intent, designed for high-density engineering and mobile-first productivity. It transitions software development from manual typing to instructing an AI system that manages development infrastructure, workspace files, and tool execution with deterministic mutation controls.
