@@ -2,5 +2,7 @@
   "name": "bldr",
   "description": "Mobile-first AI-powered development environment with deterministic AI tool control.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
