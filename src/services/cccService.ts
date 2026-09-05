@@ -1,9 +1,9 @@
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import path from "path";
 import axios from 'axios';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class CCCService {
   private runtimeUrl: string | null = process.env.CCC_RUNTIME_URL || null;
@@ -22,7 +22,7 @@ export class CCCService {
     if (this.runtimeUrl) return true;
     if (this.isAvailable !== null) return this.isAvailable;
     try {
-      await execAsync("ccc --version");
+      await execFileAsync("ccc", ["--version"]);
       this.isAvailable = true;
     } catch {
       console.warn("CCC CLI (Context Compiler) is not installed in this environment. CCC features will be disabled.");
@@ -75,11 +75,11 @@ export class CCCService {
   private async runLocal(projectId: string) {
     const cwd = this.getProjectPath(projectId);
     try {
-      await execAsync("ccc --quick-update", { cwd });
+      await execFileAsync("ccc", ["--quick-update"], { cwd });
     } catch (error: any) {
       console.error(`CCC Run Error [${projectId}]:`, error.message);
       try {
-        await execAsync("ccc workspace generate", { cwd });
+        await execFileAsync("ccc", ["workspace", "generate"], { cwd });
       } catch (innerError: any) {
         console.error(`Failed to run CCC fallback: ${innerError.message}`);
       }
@@ -106,8 +106,9 @@ export class CCCService {
 
     const cwd = this.getProjectPath(projectId);
     try {
-      const { stdout } = await execAsync(
-        `ccc query --type ${type} --format json "${term}"`,
+      const { stdout } = await execFileAsync(
+        "ccc",
+        ["query", "--type", type, "--format", "json", term],
         { cwd }
       );
       return JSON.parse(stdout);

@@ -33,10 +33,16 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
   const [events, setEvents] = useState<ToolEvent[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>('ALL');
+  const [replayingId, setReplayingId] = useState<string | null>(null);
+  const [replayResult, setReplayResult] = useState<{ [eventId: string]: { message: string; isError?: boolean } }>({});
+  const [causalFilter, setCausalFilter] = useState<string | null>(null);
 
   const fetchEvents = async () => {
     try {
-      const response = await fetch(`/api/debug/events/${projectId}`);
+      const url = causalFilter 
+        ? `/api/debug/events/${projectId}/causal/${causalFilter}`
+        : `/api/debug/events/${projectId}`;
+      const response = await fetch(url);
       const text = await response.text();
       
       if (!response.ok) {
@@ -64,11 +70,51 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
     }
   };
 
+  const handleReplay = async (event: ToolEvent) => {
+    setReplayingId(event.id);
+    try {
+      const res = await fetch('/api/debug/replay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId: event.id, projectId, mode: 'verify' })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const hashStr = data.verification?.currentHash ? ` (hash: ${data.verification.currentHash.slice(0, 8)})` : '';
+        const matchStr = data.verification?.hashMatch ? ' • Matches journal' : '';
+        setReplayResult(prev => ({
+          ...prev,
+          [event.id]: { message: `Verified state${hashStr}${matchStr}` }
+        }));
+      } else {
+        setReplayResult(prev => ({
+          ...prev,
+          [event.id]: { message: data.error || 'Replay verification failed', isError: true }
+        }));
+      }
+    } catch (err: any) {
+      setReplayResult(prev => ({
+        ...prev,
+        [event.id]: { message: err.message || 'Network error', isError: true }
+      }));
+    } finally {
+      setReplayingId(null);
+    }
+  };
+
+  const handleCausalLink = (event: ToolEvent) => {
+    if (causalFilter === event.id) {
+      setCausalFilter(null);
+    } else {
+      setCausalFilter(event.id);
+    }
+  };
+
   useEffect(() => {
     fetchEvents();
     const interval = setInterval(fetchEvents, 10000);
     return () => clearInterval(interval);
-  }, [projectId]);
+  }, [projectId, causalFilter]);
 
   const filteredEvents = events.filter(e => filter === 'ALL' || e.category === filter || e.type === filter);
 
@@ -91,7 +137,17 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
           <Activity className="w-5 h-5 text-purple-500" />
           <h2 className="text-sm font-medium tracking-tight">Tool Inspector</h2>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          {causalFilter && (
+            <button
+              onClick={() => setCausalFilter(null)}
+              className="bg-purple-950/70 border border-purple-800/80 text-purple-300 text-[10px] px-2 py-0.5 rounded flex items-center gap-1 hover:bg-purple-900 transition-colors"
+              title="Clear causal chain filter"
+            >
+              <span>Chain: {causalFilter.slice(0, 6)}...</span>
+              <span className="text-purple-400 font-bold">×</span>
+            </button>
+          )}
           <select 
             className="bg-[#1a1a1a] border border-[#333] text-[10px] px-2 py-1 rounded outline-none"
             value={filter}
@@ -166,13 +222,39 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
                         </div>
                       )}
 
-                      <div className="flex gap-2 pt-2 border-t border-[#222]">
-                        <button className="flex items-center gap-1 text-[9px] text-blue-400 hover:text-blue-300 transition-colors">
-                          <Play className="w-3 h-3" /> Replay
-                        </button>
-                        <button className="flex items-center gap-1 text-[9px] text-gray-500 hover:text-gray-400 transition-colors">
-                          <Clock className="w-3 h-3" /> Causal Link
-                        </button>
+                      <div className="space-y-2 pt-2 border-t border-[#222]">
+                        <div className="flex gap-2">
+                          <button 
+                            onClick={() => handleReplay(event)}
+                            disabled={replayingId === event.id}
+                            className={`flex items-center gap-1 text-[9px] px-2 py-1 rounded transition-colors ${
+                              replayingId === event.id 
+                                ? 'bg-blue-900/40 text-blue-300 animate-pulse' 
+                                : 'bg-blue-950/40 text-blue-400 hover:bg-blue-900/50 hover:text-blue-300'
+                            }`}
+                          >
+                            <Play className={`w-3 h-3 ${replayingId === event.id ? 'animate-spin' : ''}`} /> 
+                            {replayingId === event.id ? 'Verifying...' : 'Replay / Verify'}
+                          </button>
+                          <button 
+                            onClick={() => handleCausalLink(event)}
+                            className={`flex items-center gap-1 text-[9px] px-2 py-1 rounded transition-colors ${
+                              causalFilter === event.id
+                                ? 'bg-purple-900/60 text-purple-300 border border-purple-700/60'
+                                : 'bg-[#1e1e1e] text-gray-400 hover:text-gray-200 hover:bg-[#252525]'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3" /> 
+                            {causalFilter === event.id ? 'Active Filter' : 'Causal Link'}
+                          </button>
+                        </div>
+                        {replayResult[event.id] && (
+                          <div className={`text-[10px] px-2 py-1 rounded ${
+                            replayResult[event.id].isError ? 'bg-red-950/40 text-red-400 border border-red-900/40' : 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/40'
+                          }`}>
+                            {replayResult[event.id].message}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </motion.div>

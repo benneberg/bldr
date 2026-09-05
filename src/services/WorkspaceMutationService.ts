@@ -1,16 +1,17 @@
 import fs from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { Database } from 'better-sqlite3';
 import { Server } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { RuntimeEvent, DomainEventType, EventCategory } from '../types/events.js';
 import { TelemetryService } from './TelemetryService.js';
 import { CCCService } from './cccService.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface MutationIntent {
   projectId: string;
@@ -18,13 +19,15 @@ export interface MutationIntent {
   actor: 'user' | 'ai' | 'system';
   type: 'write' | 'delete' | 'rename' | 'patch';
   path: string;
-  content?: string;
+  content?: string | Buffer;
   newPath?: string;
   metadata?: any;
   skipCCC?: boolean;
 }
 
 export class WorkspaceMutationService {
+  private mutationQueues: Map<string, Promise<any>> = new Map();
+
   constructor(
     private db: Database,
     private io: Server,
@@ -33,7 +36,7 @@ export class WorkspaceMutationService {
     private workspaceRoot: string
   ) {}
 
-  private sanitizePath(projectId: string, userPath: string) {
+  sanitizePath(projectId: string, userPath: string) {
     const projectDir = path.join(this.workspaceRoot, projectId);
     const resolvedPath = path.resolve(projectDir, userPath);
     if (!resolvedPath.startsWith(projectDir)) {
@@ -43,6 +46,21 @@ export class WorkspaceMutationService {
   }
 
   async executeMutation(intent: MutationIntent): Promise<RuntimeEvent> {
+    const { projectId } = intent;
+    const currentQueue = this.mutationQueues.get(projectId) || Promise.resolve();
+
+    const nextQueue = currentQueue
+      .then(() => this.processMutation(intent))
+      .catch((err) => {
+        // Continue queue processing even if prior task errored
+        return this.processMutation(intent);
+      });
+
+    this.mutationQueues.set(projectId, nextQueue);
+    return nextQueue;
+  }
+
+  private async processMutation(intent: MutationIntent): Promise<RuntimeEvent> {
     const { projectId, type, path: userPath, content, actor, sessionId } = intent;
     const { fullPath, relPath, projectDir } = this.sanitizePath(projectId, userPath);
     const causationId = intent.metadata?.causationId;
@@ -99,10 +117,28 @@ export class WorkspaceMutationService {
       `).run(projectId, finalPath, stats.size, hashAfter);
     }
 
-    // Git Sessioning (Post-Mutation Staging)
+    // Record in fs_mutations table
+    try {
+      this.db.prepare(`
+        INSERT INTO fs_mutations (id, session_id, path, diff, hash_before, hash_after, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        uuidv4(),
+        sessionId || 'system',
+        relPath,
+        intent.metadata?.diff ? JSON.stringify(intent.metadata.diff) : null,
+        hashBefore || null,
+        hashAfter || null,
+        Date.now()
+      );
+    } catch (journalErr) {
+      console.warn('Failed to insert into fs_mutations journal:', journalErr);
+    }
+
+    // Git Sessioning (Post-Mutation Staging) using safe execFile
     if (actor === 'ai') {
       try {
-        await execAsync('git add .', { cwd: projectDir });
+        await execFileAsync('git', ['add', '.'], { cwd: projectDir });
       } catch (e) {
         console.warn('Git staging failed during ai mutation:', e);
       }
@@ -135,6 +171,7 @@ export class WorkspaceMutationService {
       },
       payloadVersion: '1.0.0',
       metadata: {
+        ...(intent.metadata || {}),
         hashBefore,
         hashAfter,
         timing: duration
@@ -143,19 +180,42 @@ export class WorkspaceMutationService {
 
     // Log and Broadcast
     this.telemetry.logEvent(event);
-    this.io.to(projectId).emit('fs_event', { 
-      type: type === 'delete' ? 'delete' : 'write', 
-      path: relPath, 
-      projectId,
-      eventId: event.eventId
-    });
+    if (this.io && typeof (this.io as any).to === 'function') {
+      this.io.to(projectId).emit('fs_event', { 
+        type: type === 'delete' ? 'delete' : 'write', 
+        path: relPath, 
+        projectId,
+        eventId: event.eventId
+      });
+    } else if (this.io && typeof this.io.emit === 'function') {
+      this.io.emit('fs_event', { 
+        type: type === 'delete' ? 'delete' : 'write', 
+        path: relPath, 
+        projectId,
+        eventId: event.eventId
+      });
+    }
 
     return event;
   }
 
-  private calculateHash(data: string | Buffer): string {
+  async previewMutation(intent: MutationIntent): Promise<{ path: string; exists: boolean; hashBefore?: string; type: string }> {
+    const { fullPath, relPath } = this.sanitizePath(intent.projectId, intent.path);
+    const exists = existsSync(fullPath);
+    let hashBefore: string | undefined;
+    if (exists) {
+      const existing = await fs.readFile(fullPath);
+      hashBefore = this.calculateHash(existing);
+    }
+    return {
+      path: relPath,
+      exists,
+      hashBefore,
+      type: intent.type
+    };
+  }
+
+  calculateHash(data: string | Buffer): string {
     return crypto.createHash('sha256').update(data).digest('hex');
   }
 }
-
-import crypto from 'crypto';

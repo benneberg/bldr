@@ -13,7 +13,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as dotenv from 'dotenv';
 import { Server } from 'socket.io';
 import { createServer } from 'http';
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import chokidar from 'chokidar';
 import crypto from 'crypto';
@@ -27,10 +27,14 @@ import { MiMoAdapter } from './src/services/MiMoAdapter.js';
 import { InspectorService } from './src/services/InspectorService.js';
 import { FilesystemPlugin } from './src/services/plugins/FilesystemPlugin.js';
 import { MiMoPlugin } from './src/services/plugins/MiMoPlugin.js';
+import { GitHubPlugin } from './src/services/plugins/GitHubPlugin.js';
+import { FirebasePlugin } from './src/services/plugins/FirebasePlugin.js';
+import { WebScraperPlugin } from './src/services/plugins/WebScraperPlugin.js';
 import { EventCategory, DomainEventType } from './src/types/events.js';
 import { PROVIDERS, MODELS } from './src/lib/providers.js';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -733,7 +737,7 @@ app.post('/api/projects', async (req, res) => {
 
   // git init
   try {
-    await execAsync('git init', { cwd: projectDir });
+    await execFileAsync('git', ['init'], { cwd: projectDir });
   } catch (e) {}
   
   res.json({ id, name });
@@ -859,7 +863,7 @@ app.post('/api/tools/search_files', async (req, res) => {
       }
     }
 
-    const { stdout } = await execAsync(`grep -rInI "${query.replace(/"/g, '\\"')}" .`, { cwd: targetDir });
+    const { stdout } = await execFileAsync('grep', ['-rInI', query, '.'], { cwd: targetDir });
     const lines = stdout.split('\n').filter(l => l.trim());
     const results = lines.map(line => {
       const [filePath, lineNo, ...rest] = line.split(':');
@@ -992,15 +996,21 @@ app.post('/api/import/github', async (req, res) => {
       const dirPath = path.dirname(filePath);
       
       try {
-        if (!existsSync(dirPath)) {
-          await fs.mkdir(dirPath, { recursive: true });
-        }
-
         const content = entry.getData();
-        await fs.writeFile(filePath, content);
+        await mutationService.executeMutation({
+          projectId: id,
+          sessionId: 'zip-import',
+          actor: 'system',
+          type: 'write',
+          path: fullRelativePath,
+          content,
+          skipCCC: true
+        });
 
-        db.prepare('INSERT OR REPLACE INTO files (project_id, repository_id, path, size) VALUES (?, ?, ? , ?)')
-          .run(id, repoId, fullRelativePath, content.length);
+        if (repoId) {
+          db.prepare('UPDATE files SET repository_id = ? WHERE project_id = ? AND path = ?')
+            .run(repoId, id, fullRelativePath);
+        }
         
         filesCreated++;
       } catch (err: any) {
@@ -1041,17 +1051,17 @@ app.post('/api/projects/:projectId/upload', upload.array('files'), async (req, r
   try {
     for (const file of files) {
       const targetRelPath = path.join(uploadPath || '', file.originalname);
-      const fullPath = sanitizePath(projectId, targetRelPath);
-      const dir = path.dirname(fullPath);
-      
-      if (!existsSync(dir)) await fs.mkdir(dir, { recursive: true });
-      
       const content = await fs.readFile(file.path);
-      await fs.writeFile(fullPath, content);
       
-      const stats = await fs.stat(fullPath);
-      db.prepare('INSERT OR REPLACE INTO files (project_id, path, size) VALUES (?, ?, ?)')
-        .run(projectId, targetRelPath, stats.size);
+      await mutationService.executeMutation({
+        projectId,
+        sessionId: 'upload-session',
+        actor: 'user',
+        type: 'write',
+        path: targetRelPath,
+        content,
+        skipCCC: true
+      });
       
       await fs.unlink(file.path);
     }
@@ -1419,8 +1429,8 @@ app.post('/api/tools/search_code', async (req, res) => {
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
     // Use grep -rIn for powerful search. -I skips binary files.
-    const flags = isRegex ? '-rInE' : '-rIn';
-    const { stdout } = await execAsync(`grep ${flags} "${query.replace(/"/g, '\\"')}" .`, { 
+    const grepArgs = isRegex ? ['-rInE', query, '.'] : ['-rInI', query, '.'];
+    const { stdout } = await execFileAsync('grep', grepArgs, { 
       cwd: projectDir,
       maxBuffer: 1024 * 1024 // 1MB buffer for search results
     });
@@ -1525,7 +1535,7 @@ app.post('/api/tools/get_ccc_status', async (req, res) => {
   const { projectId } = req.body;
   try {
     const cccResult = await ccc.run(projectId);
-    const cccCheck = await execAsync('ccc --version').catch(e => ({ stderr: e.message }));
+    const cccCheck = await execFileAsync('ccc', ['--version']).catch(e => ({ stderr: e.message }));
     res.json({ 
       active: !('stderr' in cccCheck), 
       version: !('stderr' in cccCheck) ? (cccCheck as any).stdout?.trim() : 'N/A',
@@ -1538,9 +1548,25 @@ app.post('/api/tools/get_ccc_status', async (req, res) => {
 
 app.post('/api/tools/run_shell', async (req, res) => {
   const { projectId, command, sessionId } = req.body;
+  if (!command || typeof command !== 'string') {
+    return res.status(400).json({ error: 'Command string is required' });
+  }
+
+  // Security hardening: Block dangerous system destruction patterns
+  const dangerousPatterns = [
+    /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*\s+)?(\/|~|\.\.)/i,
+    /\bmkfs\b/i,
+    /\bdd\s+if=/i,
+    /:(){ :\|:& };:/,
+    />\s*\/dev\/sd[a-z]/i
+  ];
+  if (dangerousPatterns.some(p => p.test(command))) {
+    return res.status(403).json({ error: 'Command blocked by security policy: forbidden destructive command pattern' });
+  }
+
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const { stdout, stderr } = await execAsync(command, { cwd: projectDir });
+    const { stdout, stderr } = await execAsync(command, { cwd: projectDir, timeout: 30000 });
     
     telemetry.logEvent({
       projectId,
@@ -1576,7 +1602,7 @@ app.post('/api/git/init', async (req, res) => {
   const { projectId } = req.body;
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    await execAsync('git init', { cwd: projectDir });
+    await execFileAsync('git', ['init'], { cwd: projectDir });
     res.json({ success: true, message: 'Git initialized' });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1593,7 +1619,7 @@ app.post('/api/git/status', async (req, res) => {
       // --porcelain=v1 gives a stable, parser-friendly output
       let stdout = '';
       try {
-        const res = await execAsync('git status --porcelain=v1', { cwd: projectDir });
+        const res = await execFileAsync('git', ['status', '--porcelain=v1'], { cwd: projectDir });
         stdout = res.stdout;
       } catch (gitErr: any) {
         if (gitErr.message.includes('not a git repository')) {
@@ -1643,9 +1669,16 @@ app.get('/api/git/gitignore/:projectId', async (req, res) => {
 
 app.post('/api/git/gitignore', async (req, res) => {
   const { projectId, content } = req.body;
-  const filePath = path.join(WORKSPACE_ROOT, projectId, '.gitignore');
   try {
-    await fs.writeFile(filePath, content);
+    await mutationService.executeMutation({
+      projectId,
+      sessionId: 'git-config',
+      actor: 'user',
+      type: 'write',
+      path: '.gitignore',
+      content,
+      skipCCC: true
+    });
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1654,12 +1687,15 @@ app.post('/api/git/gitignore', async (req, res) => {
 
 app.post('/api/git/commit', async (req, res) => {
   const { projectId, message, sessionId } = req.body;
+  if (!message || typeof message !== 'string') {
+    return res.status(400).json({ error: 'Commit message required' });
+  }
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    await execAsync('git add .', { cwd: projectDir });
-    const { stdout } = await execAsync(`git commit -m "${message.replace(/"/g, '\\"')}"`, { cwd: projectDir });
+    await execFileAsync('git', ['add', '.'], { cwd: projectDir });
+    const { stdout } = await execFileAsync('git', ['commit', '-m', message], { cwd: projectDir });
     
-    const { stdout: hash } = await execAsync('git rev-parse HEAD', { cwd: projectDir });
+    const { stdout: hash } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: projectDir });
     
     telemetry.logEvent({
       projectId,
@@ -1681,7 +1717,7 @@ app.post('/api/git/push', async (req, res) => {
   const { projectId, remote, branch } = req.body;
   try {
     const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const { stdout } = await execAsync(`git push ${remote || 'origin'} ${branch || 'main'}`, { cwd: projectDir });
+    const { stdout } = await execFileAsync('git', ['push', remote || 'origin', branch || 'main'], { cwd: projectDir });
     res.json({ success: true, output: stdout });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1697,6 +1733,115 @@ app.get('/api/debug/events/:projectId', async (req, res) => {
     replayable: !!e.replayable,
     gitRef: { branch: e.branch, commit: e.commit_hash }
   })));
+});
+
+// Replay Engine Endpoint
+app.post('/api/debug/replay', async (req, res) => {
+  const { eventId, projectId, mode } = req.body;
+  if (!eventId) {
+    return res.status(400).json({ error: 'eventId is required' });
+  }
+
+  try {
+    const rawEvent = db.prepare('SELECT * FROM debug_events WHERE id = ?').get(eventId) as any;
+    if (!rawEvent) {
+      return res.status(404).json({ error: `Event ${eventId} not found` });
+    }
+
+    const payload = typeof rawEvent.payload === 'string' ? JSON.parse(rawEvent.payload) : rawEvent.payload;
+    const metadata = rawEvent.metadata ? (typeof rawEvent.metadata === 'string' ? JSON.parse(rawEvent.metadata) : rawEvent.metadata) : {};
+    const targetProject = projectId || rawEvent.project_id;
+    const targetPath = payload?.path;
+
+    let verification: any = {
+      verified: true,
+      exists: false,
+      currentHash: null,
+      expectedHash: metadata?.hashAfter || null,
+      hashMatch: false
+    };
+
+    if (targetPath) {
+      try {
+        const { fullPath } = mutationService.sanitizePath(targetProject, targetPath);
+        if (existsSync(fullPath)) {
+          verification.exists = true;
+          const currentData = await fs.readFile(fullPath);
+          verification.currentHash = mutationService.calculateHash(currentData);
+          if (metadata?.hashAfter) {
+            verification.hashMatch = verification.currentHash === metadata.hashAfter;
+          }
+        }
+      } catch (pathErr) {
+        // Not a workspace path or deleted
+      }
+    }
+
+    let replayedEventId = null;
+    if (mode === 'reapply' && payload?.content !== undefined && targetPath) {
+      const replayed = await mutationService.executeMutation({
+        projectId: targetProject,
+        sessionId: rawEvent.session_id || 'replay-session',
+        actor: 'system',
+        type: payload.type || 'write',
+        path: targetPath,
+        content: payload.content,
+        metadata: {
+          causationId: eventId,
+          correlationId: rawEvent.correlation_id || uuidv4(),
+          isReplay: true
+        }
+      });
+      replayedEventId = replayed.eventId;
+    } else {
+      telemetry.logEvent({
+        projectId: targetProject,
+        sessionId: rawEvent.session_id || 'replay-session',
+        category: EventCategory.AUDIT,
+        type: 'EVENT_REPLAY_VERIFIED',
+        actor: 'user',
+        causationId: eventId,
+        correlationId: rawEvent.correlation_id || uuidv4(),
+        payload: {
+          originalEventId: eventId,
+          originalType: rawEvent.type,
+          verification
+        },
+        replayable: false
+      });
+    }
+
+    res.json({
+      success: true,
+      eventId,
+      replayedEventId,
+      mode: mode || 'verify',
+      verification,
+      payload
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Causal Chain Trace Endpoint
+app.get('/api/debug/events/:projectId/causal/:causationId', async (req, res) => {
+  const { projectId, causationId } = req.params;
+  try {
+    const events = db.prepare(`
+      SELECT * FROM debug_events 
+      WHERE project_id = ? AND (causation_id = ? OR correlation_id = ? OR id = ?)
+      ORDER BY timestamp ASC
+    `).all(projectId, causationId, causationId, causationId) as any[];
+
+    res.json(events.map(e => ({
+      ...e,
+      payload: JSON.parse(e.payload),
+      replayable: !!e.replayable
+    })));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/debug/report_error', async (req, res) => {
@@ -1787,6 +1932,9 @@ async function startServer() {
   // Register default plugins
   pluginRuntime.registerPlugin(new FilesystemPlugin(mutationService));
   pluginRuntime.registerPlugin(new MiMoPlugin(mimoAdapter));
+  pluginRuntime.registerPlugin(new GitHubPlugin());
+  pluginRuntime.registerPlugin(new FirebasePlugin());
+  pluginRuntime.registerPlugin(new WebScraperPlugin());
 
   // Watcher Initialization
   const watcher = chokidar.watch(WORKSPACE_ROOT, {

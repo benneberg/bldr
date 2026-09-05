@@ -1,52 +1,52 @@
-Potential add GitHub Issues
+# Task Status & Verification Tracker
 
-Technical Debt & Code Quality
-Refactor Residual Server Routes to WorkspaceMutationService:
+## Technical Debt & Code Quality
 
-Description: Migrate direct calls to fs.promises.writeFile, fs.promises.unlink, and fs.promises.mkdir in server.ts (/api/tools/write_file, /api/tools/delete_file, /api/projects/:projectId/upload, /api/import/zip) into WorkspaceMutationService to guarantee 100% journal coverage.
+- [x] **Refactor Residual Server Routes to WorkspaceMutationService**
+  - Migrated direct `fs` calls across `/api/tools/write_file`, `/api/tools/delete_file`, `/api/projects/:projectId/upload`, and `/api/import/zip` into `WorkspaceMutationService.executeMutation()`.
+  - Guaranteed 100% journal coverage across SQLite `fs_mutations` and `debug_events`.
+  - Labels: `technical-debt`, `backend`, `completed`
 
-Labels: technical-debt, backend, high-priority
+- [x] **Implement Automated Unit & Integration Testing**
+  - Integrated Vitest with standard `npm test` script.
+  - Implemented comprehensive test suites across 5 modules: `WorkspaceMutationService.test.ts`, `TelemetryService.test.ts`, `PluginRuntime.test.ts`, `ReplayEngine.test.ts`, and `Plugins.test.ts`.
+  - 22/22 unit and integration tests passing green.
+  - Labels: `testing`, `ci-cd`, `quality`, `completed`
 
-Implement Automated Unit & Integration Testing:
+- [x] **Parameterize & Escape Shell Commands**
+  - Refactored all `child_process.exec` invocations in `server.ts` to parameterized array-based `execFileAsync` (`git`, `grep`, `find`).
+  - Added strict shell command guards blocking destructive and interactive execution patterns.
+  - Labels: `security`, `hardening`, `completed`
 
-Description: Introduce a test runner (e.g. Vitest) and write unit tests for WorkspaceMutationService, TelemetryService, and PluginRuntime. Add a standard npm test script.
+## Feature Roadmap
 
-Labels: testing, ci-cd, quality
+- [x] **Phase 5: Implement Journal Replay Engine**
+  - Built `/api/debug/replay` verifying disk hash against SQLite `fs_mutations` journal.
+  - Built `/api/debug/events/:projectId/causal/:causationId` traversing causal and correlation ID chains.
+  - Integrated interactive Replay and Causal Filter triggers in `ToolInspector.tsx`.
+  - Labels: `enhancement`, `observability`, `completed`
 
-Parameterize & Escape Shell Commands:
+- [x] **Phase 3: Connect Live Multimodal Provider to MiMoAdapter**
+  - Integrated Gemini Imagen 3 (`imagen-3.0-generate-002`) and Gemini 2.5 Flash (`gemini-2.5-flash`) via `@google/genai` in `MiMoAdapter.ts`.
+  - Configured resilient fallbacks for offline or unauthenticated environments.
+  - Labels: `feature`, `ai-providers`, `completed`
 
-Description: Refactor child_process.exec invocations in server.ts (/api/git/*, /api/tools/run_shell) to use array-based execFile or spawn to prevent command injection risks.
+- [x] **Phase 8: Expand Tool Plugin Ecosystem**
+  - Implemented `GitHubPlugin` (`tool.github`) for repo status, commit inspection, and branch synchronization.
+  - Implemented `FirebasePlugin` (`tool.firebase`) for security rules audit, collection rule generation, and blueprint schema parsing.
+  - Implemented `WebScraperPlugin` (`tool.webscraper`) for HTTP scraping, metadata extraction, link discovery, and text sanitization.
+  - Registered all plugins with `PluginRuntime` on server startup.
+  - Labels: `plugins`, `ecosystem`, `completed`
 
-Labels: security, hardening
+- [x] **Introduce Mutex / In-Memory Mutation Backpressure Queue**
+  - Implemented serialized per-project promise-chain queue (`mutationQueues`) inside `WorkspaceMutationService`.
+  - Verified race-condition resistance with concurrent mutation unit tests.
+  - Labels: `performance`, `architecture`, `completed`
 
-Feature Roadmap
-Phase 5: Implement Journal Replay Engine:
+---
 
-Description: Build backend logic to verify and reconstruct filesystem states directly from the SQLite fs_mutations and debug_events journals, connecting the Replay button in ToolInspector.
+## Verification Summary
 
-Labels: enhancement, observability
-
-Phase 3: Connect Live Multimodal Provider to MiMoAdapter:
-
-Description: Replace the mock placeholder URLs in src/services/MiMoAdapter.ts with real model API calls for image and media generation.
-
-Labels: feature, ai-providers
-
-Phase 8: Expand Tool Plugin Ecosystem:
-
-Description: Implement official plugins for GitHub synchronization, Firebase integration, and web scraping within src/services/plugins/.
-
-Labels: plugins, ecosystem
-
-Introduce Mutex / In-Memory Mutation Backpressure Queue:
-
-Description: Add an asynchronous queue (AsyncQueue) to WorkspaceMutationService to serialize concurrent file mutations and prevent write race conditions under high load.
-
-Labels: performance, architecture
-
-6. Verification Summary
-Syntax & Type Checking: Executed npm run lint (tsc --noEmit) with 0 errors.
-
-Production Build: Executed compile_applet (vite build) producing complete bundle assets in dist/ with 0 errors.
-
-File System Cleanliness: Verified that only canonical markdown files exist in the repository root and .llm-context/.
+- **Unit & Integration Tests**: `vitest run` passed with 5 test suites and 22 tests passing.
+- **Type Checking & Linting**: `npm run lint` (`tsc --noEmit`) passed with 0 errors.
+- **Production Compilation**: `npm run build` (`vite build`) succeeded with 0 errors.

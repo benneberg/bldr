@@ -8,7 +8,8 @@ export class TelemetryService {
 
   logEvent(event: Partial<RuntimeEvent>) {
     const fullEvent: RuntimeEvent = {
-      eventId: uuidv4(),
+      eventId: event.eventId || uuidv4(),
+      correlationId: event.correlationId || uuidv4(),
       timestamp: Date.now(),
       projectId: event.projectId || 'system',
       source: event.source || 'runtime',
@@ -50,6 +51,8 @@ export class TelemetryService {
     if (fullEvent.category === EventCategory.TRANSPORT || fullEvent.category === EventCategory.DOMAIN) {
       this.io.emit('runtime:event', fullEvent);
     }
+
+    return fullEvent;
   }
 
   trackMetric(name: string, value: number, tags: Record<string, string> = {}) {
