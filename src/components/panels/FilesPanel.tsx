@@ -29,6 +29,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby';
 import { showMinimap } from '@replit/codemirror-minimap';
 import { FileEntry, TreeNode } from '../../types';
 import { Socket } from 'socket.io-client';
+import { apiFetch } from '../../lib/api';
 
 interface FilesPanelProps {
   projectId: string;
@@ -72,6 +73,13 @@ export function FilesPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [isGitOpen, setIsGitOpen] = useState(false);
   const [isFormatting, setIsFormatting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [showCommitModal, setShowCommitModal] = useState(false);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [showPushModal, setShowPushModal] = useState(false);
+  const [pushRemote, setPushRemote] = useState('origin');
+  const [pushBranch, setPushBranch] = useState('main');
+  const [confirmResetSync, setConfirmResetSync] = useState(false);
 
   const editorRef = useRef<any>(null);
 
@@ -105,7 +113,7 @@ export function FilesPanel({
 
   const safeJsonFetch = async (url: string, options?: RequestInit, defaultValue: any = []) => {
     try {
-      const res = await fetch(url, options);
+      const res = await apiFetch(url, options);
       const text = await res.text();
       
       if (!res.ok) {
@@ -150,7 +158,7 @@ export function FilesPanel({
   const handleSaveGitignore = async () => {
     setIsLoading(true);
     try {
-      await fetch('/api/git/gitignore', {
+      await apiFetch('/api/git/gitignore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectId, content: gitignoreContent })
@@ -213,9 +221,8 @@ export function FilesPanel({
     setSelectedFile(path);
     setIsLoading(true);
     try {
-      const res = await fetch(`/api/files/${projectId}/content?path=${encodeURIComponent(path)}`);
+      const res = await apiFetch(`/api/files/${projectId}/content?path=${encodeURIComponent(path)}`);
       const text = await res.text();
-      console.log(`[FileOpen] ${path} response length: ${text.length}`);
       setContent(text);
     } catch (e) {
       console.error('[FileOpen] Load failed:', e);
@@ -228,14 +235,18 @@ export function FilesPanel({
     if (!selectedFile || isSaving) return;
     setIsSaving(true);
     try {
-      const res = await fetch('/api/tools/write_file', {
-        method: 'POST',
+      const res = await apiFetch(`/api/files/${projectId}/content`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId, path: selectedFile, content: editedContent })
+        body: JSON.stringify({ path: selectedFile, content: editedContent })
       });
       if (res.ok) {
         setContent(editedContent);
         setHasUnsavedChanges(false);
+        setStatusMessage({ text: 'Saved successfully.' });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setStatusMessage({ text: err.error || 'Save failed.', isError: true });
       }
     } finally {
       setIsSaving(false);
@@ -250,31 +261,58 @@ export function FilesPanel({
     Array.from(filesToUpload).forEach(f => formData.append('files', f as File));
     
     try {
-      await fetch(`/api/projects/${projectId}/upload`, {
+      await apiFetch(`/api/projects/${projectId}/upload`, {
         method: 'POST',
         body: formData
       });
-      // Refresh file list
-      const res = await fetch(`/api/files/${projectId}`);
+      const res = await apiFetch(`/api/files/${projectId}`);
       const data = await res.json();
-      setFiles(data);
+      setFiles(Array.isArray(data) ? data : []);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleGitCommit = async () => {
-    const message = prompt('Commit Message:');
-    if (!message) return;
+  const handleGitCommitSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commitMessage.trim()) return;
     setIsLoading(true);
     try {
-      const res = await fetch('/api/git/commit', {
+      const res = await apiFetch('/api/git/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId, message })
+        body: JSON.stringify({ projectId, message: commitMessage.trim() })
       });
-      const data = await res.json();
-      alert(data.success ? 'Changes committed successfully' : 'Git Error: ' + data.error);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setStatusMessage({ text: 'Changes committed successfully.' });
+        setCommitMessage('');
+        setShowCommitModal(false);
+        fetchGitStatus();
+      } else {
+        setStatusMessage({ text: 'Git Error: ' + (data.error || 'Commit failed'), isError: true });
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGitPushSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsLoading(true);
+    try {
+      const res = await apiFetch('/api/git/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, remote: pushRemote.trim() || 'origin', branch: pushBranch.trim() || 'main' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setStatusMessage({ text: `Pushed to ${pushRemote || 'origin'}/${pushBranch || 'main'}.` });
+        setShowPushModal(false);
+      } else {
+        setStatusMessage({ text: 'Git Push Error: ' + (data.error || 'Push failed'), isError: true });
+      }
     } finally {
       setIsLoading(false);
     }
@@ -284,7 +322,7 @@ export function FilesPanel({
     if (!selectedFile || !editedContent) return;
     setIsFormatting(true);
     try {
-      const res = await fetch('/api/tools/format_code', {
+      const res = await apiFetch('/api/tools/format_code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -301,7 +339,7 @@ export function FilesPanel({
       }
     } catch (e: any) {
       console.error('[AIFormat] Failed:', e.message);
-      alert('AI Formatting failed. Please try again.');
+      setStatusMessage({ text: 'AI formatting failed. Please try again.', isError: true });
     } finally {
       setIsFormatting(false);
     }
@@ -503,14 +541,7 @@ export function FilesPanel({
               <RefreshCcw className="w-3 h-3" />
             </button>
             <button 
-              onClick={async () => {
-                if(confirm('This will rescan the entire workspace directory. Continue?')) {
-                  setIsLoading(true);
-                  await fetch(`/api/projects/${projectId}/reset-sync`, { method: 'POST' });
-                  fetchFiles();
-                  setIsLoading(false);
-                }
-              }}
+              onClick={() => setConfirmResetSync(true)}
               className="px-3 py-1 bg-white/5 border border-mimo-border hover:border-red-500/50 hover:text-red-500 rounded-full text-[9px] font-mono transition-all flex items-center gap-2"
               title="Reset Sync"
             >
@@ -529,6 +560,94 @@ export function FilesPanel({
           </div>
         </div>
 
+        {statusMessage && (
+          <div className={`flex items-center justify-between text-[10px] font-mono px-3 py-2 rounded-lg border ${
+            statusMessage.isError
+              ? 'bg-red-500/10 border-red-500/30 text-red-400'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+          }`}>
+            <span>{statusMessage.text}</span>
+            <button onClick={() => setStatusMessage(null)} className="opacity-70 hover:opacity-100 ml-2">×</button>
+          </div>
+        )}
+
+        {confirmResetSync && (
+          <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl flex items-center justify-between gap-3 text-[10px] font-mono">
+            <span className="text-red-300">Rescan the entire workspace directory?</span>
+            <div className="flex gap-2">
+              <button
+                onClick={async () => {
+                  setConfirmResetSync(false);
+                  setIsLoading(true);
+                  await apiFetch(`/api/projects/${projectId}/reset-sync`, { method: 'POST' });
+                  await fetchFiles();
+                  setIsLoading(false);
+                  setStatusMessage({ text: 'Workspace rescanned.' });
+                }}
+                className="px-3 py-1 bg-red-500 text-white rounded font-bold uppercase"
+              >
+                Confirm
+              </button>
+              <button
+                onClick={() => setConfirmResetSync(false)}
+                className="px-3 py-1 border border-white/20 text-mimo-text rounded uppercase"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showCommitModal && (
+          <form onSubmit={handleGitCommitSubmit} className="p-3 bg-black/30 border border-mimo-accent/40 rounded-xl space-y-2">
+            <input
+              type="text"
+              value={commitMessage}
+              onChange={(e) => setCommitMessage(e.target.value)}
+              placeholder="Commit message..."
+              className="w-full bg-mimo-bg border border-mimo-border rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:border-mimo-accent"
+              autoFocus
+            />
+            <div className="flex gap-2 justify-end">
+              <button type="button" onClick={() => setShowCommitModal(false)} className="px-3 py-1 text-[9px] font-mono uppercase border border-mimo-border rounded">
+                Cancel
+              </button>
+              <button type="submit" disabled={!commitMessage.trim() || isLoading} className="px-3 py-1 text-[9px] font-mono uppercase font-bold bg-mimo-accent text-mimo-bg rounded disabled:opacity-40">
+                Commit
+              </button>
+            </div>
+          </form>
+        )}
+
+        {showPushModal && (
+          <form onSubmit={handleGitPushSubmit} className="p-3 bg-black/30 border border-mimo-accent/40 rounded-xl space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={pushRemote}
+                onChange={(e) => setPushRemote(e.target.value)}
+                placeholder="origin"
+                className="bg-mimo-bg border border-mimo-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-mimo-accent"
+              />
+              <input
+                type="text"
+                value={pushBranch}
+                onChange={(e) => setPushBranch(e.target.value)}
+                placeholder="main"
+                className="bg-mimo-bg border border-mimo-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-mimo-accent"
+              />
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button type="button" onClick={() => setShowPushModal(false)} className="px-3 py-1 text-[9px] font-mono uppercase border border-mimo-border rounded">
+                Cancel
+              </button>
+              <button type="submit" disabled={isLoading} className="px-3 py-1 text-[9px] font-mono uppercase font-bold bg-mimo-accent text-mimo-bg rounded disabled:opacity-40">
+                Push
+              </button>
+            </div>
+          </form>
+        )}
+
         <AnimatePresence>
           {isGitOpen && (
             <motion.div 
@@ -546,11 +665,18 @@ export function FilesPanel({
                   .gitignore
                 </button>
                 <button 
-                  onClick={handleGitCommit}
+                  onClick={() => { setShowPushModal(false); setShowCommitModal(true); }}
                   className="px-3 py-1.5 bg-white/5 border border-mimo-border hover:border-mimo-accent hover:text-mimo-accent rounded-lg text-[9px] font-mono transition-all flex items-center gap-2"
                 >
                   <GitCommit className="w-3 h-3" />
                   COMMIT
+                </button>
+                <button 
+                  onClick={() => { setShowCommitModal(false); setShowPushModal(true); }}
+                  className="px-3 py-1.5 bg-white/5 border border-mimo-border hover:border-mimo-accent hover:text-mimo-accent rounded-lg text-[9px] font-mono transition-all flex items-center gap-2"
+                >
+                  <UploadCloud className="w-3 h-3" />
+                  PUSH
                 </button>
                 <button 
                   onClick={() => onReview(files.map(f => f.path))}

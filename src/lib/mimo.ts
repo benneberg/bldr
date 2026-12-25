@@ -6,6 +6,7 @@
  */
 
 import type { Provider, ModelTier } from './providers';
+import { apiFetch } from './api';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -96,7 +97,7 @@ export async function callAI(options: CallOptions): Promise<ChatResponse> {
   try {
     let response: Response;
     try {
-      response = await fetch('/api/ai', {
+      response = await apiFetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,

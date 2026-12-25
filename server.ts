@@ -13,7 +13,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as dotenv from 'dotenv';
 import { Server } from 'socket.io';
 import { createServer } from 'http';
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import chokidar from 'chokidar';
 import crypto from 'crypto';
@@ -32,8 +32,25 @@ import { FirebasePlugin } from './src/services/plugins/FirebasePlugin.js';
 import { WebScraperPlugin } from './src/services/plugins/WebScraperPlugin.js';
 import { EventCategory, DomainEventType } from './src/types/events.js';
 import { PROVIDERS, MODELS } from './src/lib/providers.js';
+import {
+  hashPassword,
+  verifyPassword,
+  verifyPlaintextTimingSafe,
+  generateSessionToken,
+  hashSessionToken,
+  computeSha256,
+  computeApprovalFingerprint,
+  resolveProjectDir,
+  resolveSafePath,
+  createUnifiedDiff,
+  validateExternalUrl,
+  validateGitArg,
+  parseSafeShellCommand,
+  safeJsonForScript,
+  isAllowedOrigin,
+  createRateLimiter,
+} from './src/server/security.js';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 dotenv.config();
@@ -80,7 +97,7 @@ await ensureDir(ARTIFACTS_ROOT);
 
 // Database Setup
 console.log(`Initializing database at ${DB_PATH}`);
-const db = new Database(DB_PATH, { verbose: console.log });
+const db = new Database(DB_PATH, process.env.DEBUG_SQL === 'true' ? { verbose: console.log } : undefined);
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
 db.pragma('temp_store = MEMORY');
@@ -192,6 +209,42 @@ db.exec(`
     hash_after TEXT,
     timestamp INTEGER
   );
+
+  CREATE TABLE IF NOT EXISTS auth_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS preview_tickets (
+    token_hash TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS pending_approvals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    target TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    diff TEXT,
+    hash_before TEXT,
+    status TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_at INTEGER
+  );
 `);
 
 // Migrations for existing deployments
@@ -223,16 +276,219 @@ applyMigrations();
 
 const app = express();
 app.use(compression());
-app.use(express.json());
-app.use('/artifacts', express.static(ARTIFACTS_ROOT));
+app.use(express.json({ limit: '5mb' }));
 
-// Logger middleware
+// Baseline security headers (omit X-Frame-Options so iframe preview works cleanly)
 app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
 
-const upload = multer({ dest: UPLOADS_ROOT });
+// Logger middleware (redact query strings that may contain preview tickets)
+app.use((req, res, next) => {
+  const safeUrl = req.url.split('?')[0];
+  console.log(`[${new Date().toISOString()}] ${req.method} ${safeUrl}`);
+  next();
+});
+
+const upload = multer({
+  dest: UPLOADS_ROOT,
+  limits: {
+    fileSize: 25 * 1024 * 1024,
+    files: 50,
+  },
+});
+
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const PREVIEW_TICKET_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const APPROVAL_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+const authRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Too many authentication attempts. Please try again in a minute.',
+});
+
+const sensitiveRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: 'Rate limit exceeded for sensitive operation. Please wait.',
+});
+
+function hasEnvAdminPassword(): boolean {
+  return typeof process.env.BLDR_ADMIN_PASSWORD === 'string' && process.env.BLDR_ADMIN_PASSWORD.length > 0;
+}
+
+function getStoredAdminHash(): string | null {
+  const row = db.prepare('SELECT value FROM auth_config WHERE key = ?').get('admin_password_hash') as { value: string } | undefined;
+  return row?.value || null;
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  if (!header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  return token.length > 0 ? token : null;
+}
+
+function verifySessionToken(token: string | null): { role: string } | null {
+  if (!token) return null;
+  const tokenHash = hashSessionToken(token);
+  const now = Date.now();
+  const row = db.prepare('SELECT role, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash) as
+    | { role: string; expires_at: number }
+    | undefined;
+  if (!row) return null;
+  if (row.expires_at < now) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  return { role: row.role };
+}
+
+function issueSession(role = 'admin'): { token: string; expiresAt: number } {
+  const now = Date.now();
+  // Prune expired sessions opportunistically
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+  const token = generateSessionToken();
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = now + SESSION_TTL_MS;
+  db.prepare('INSERT INTO sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    tokenHash,
+    role,
+    now,
+    expiresAt
+  );
+  return { token, expiresAt };
+}
+
+function issuePreviewTicket(projectId: string): { ticket: string; expiresAt: number } {
+  const now = Date.now();
+  db.prepare('DELETE FROM preview_tickets WHERE expires_at < ?').run(now);
+  const ticket = generateSessionToken();
+  const tokenHash = hashSessionToken(ticket);
+  const expiresAt = now + PREVIEW_TICKET_TTL_MS;
+  db.prepare('INSERT INTO preview_tickets (token_hash, project_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    tokenHash,
+    projectId,
+    now,
+    expiresAt
+  );
+  return { ticket, expiresAt };
+}
+
+function verifyPreviewTicket(ticket: string | null, projectId: string): boolean {
+  if (!ticket) return false;
+  const tokenHash = hashSessionToken(ticket);
+  const now = Date.now();
+  const row = db
+    .prepare('SELECT project_id, expires_at FROM preview_tickets WHERE token_hash = ?')
+    .get(tokenHash) as { project_id: string; expires_at: number } | undefined;
+  if (!row) return false;
+  if (row.expires_at < now) {
+    db.prepare('DELETE FROM preview_tickets WHERE token_hash = ?').run(tokenHash);
+    return false;
+  }
+  return row.project_id === projectId;
+}
+
+const requireAuth: express.RequestHandler = (req, res, next) => {
+  const token = extractBearerToken(req);
+  const session = verifySessionToken(token);
+  if (!session) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  (req as any).session = session;
+  next();
+};
+
+const GATED_TOOLS = new Set([
+  'write_file',
+  'replace_in_file',
+  'delete_file',
+  'rename_file',
+  'generate_pkml',
+  'run_shell',
+]);
+
+async function readCurrentHashIfExists(projectId: string, relPath: string): Promise<{ exists: boolean; content: string; hash: string | null }> {
+  const { fullPath } = resolveSafePath(WORKSPACE_ROOT, projectId, relPath);
+  if (!existsSync(fullPath)) {
+    return { exists: false, content: '', hash: null };
+  }
+  const buf = await fs.readFile(fullPath);
+  return { exists: true, content: buf.toString('utf-8'), hash: computeSha256(buf) };
+}
+
+function consumeApprovedAction(
+  projectId: string,
+  tool: string,
+  approvalId: string | undefined,
+  payload: Record<string, any>,
+  currentHashBefore: string | null
+): { ok: true } | { ok: false; status: number; error: string } {
+  if (!approvalId || typeof approvalId !== 'string') {
+    return {
+      ok: false,
+      status: 403,
+      error: `Approval required before executing "${tool}". Request an approval preview via POST /api/approvals/request first.`,
+    };
+  }
+
+  const row = db
+    .prepare('SELECT * FROM pending_approvals WHERE id = ?')
+    .get(approvalId) as any;
+
+  if (!row) {
+    return { ok: false, status: 403, error: 'Approval record not found' };
+  }
+  if (row.project_id !== projectId || row.tool !== tool) {
+    return { ok: false, status: 403, error: 'Approval does not match target project or tool' };
+  }
+  if (row.expires_at < Date.now()) {
+    db.prepare("UPDATE pending_approvals SET status = 'expired' WHERE id = ? AND status IN ('pending','approved')").run(approvalId);
+    return { ok: false, status: 403, error: 'Approval has expired. Please request a fresh diff and approve again.' };
+  }
+  if (row.status === 'consumed') {
+    return { ok: false, status: 403, error: 'Approval token has already been used' };
+  }
+  if (row.status !== 'approved') {
+    return { ok: false, status: 403, error: `Action is not approved (current status: ${row.status})` };
+  }
+
+  const expectedFingerprint = computeApprovalFingerprint(projectId, tool, payload);
+  if (row.fingerprint !== expectedFingerprint) {
+    return { ok: false, status: 403, error: 'Approval payload mismatch. Parameters changed after approval.' };
+  }
+
+  if (row.hash_before !== null && row.hash_before !== currentHashBefore) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'File changed on disk since this approval was requested. Please review a new diff.',
+    };
+  }
+  if (row.hash_before === null && currentHashBefore !== null && (tool === 'write_file' || tool === 'generate_pkml')) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'File was created on disk since this approval was requested. Please review a new diff.',
+    };
+  }
+
+  const update = db
+    .prepare("UPDATE pending_approvals SET status = 'consumed' WHERE id = ? AND status = 'approved'")
+    .run(approvalId);
+  if (update.changes !== 1) {
+    return { ok: false, status: 409, error: 'Approval was already consumed' };
+  }
+
+  return { ok: true };
+}
+
+app.use('/artifacts', requireAuth, express.static(ARTIFACTS_ROOT));
 
 // --- Helper Functions ---
 
@@ -473,13 +729,310 @@ async function generateProjectContext(projectId: string) {
 }
 
 function sanitizePath(projectId: string, userPath: string) {
-  const projectDir = path.join(WORKSPACE_ROOT, projectId);
-  const resolvedPath = path.resolve(projectDir, userPath);
-  if (!resolvedPath.startsWith(projectDir)) {
-    throw new Error('Path traversal attempt blocked');
-  }
-  return resolvedPath;
+  return resolveSafePath(WORKSPACE_ROOT, projectId, userPath).fullPath;
 }
+
+// --- Public Authentication Routes ---
+
+app.get('/api/auth/status', (req, res) => {
+  const token = extractBearerToken(req);
+  const session = verifySessionToken(token);
+  const envOverride = hasEnvAdminPassword();
+  const hasStoredHash = !!getStoredAdminHash();
+  res.json({
+    authenticated: !!session,
+    setupRequired: !envOverride && !hasStoredHash,
+    envOverride,
+    role: session?.role || null,
+  });
+});
+
+app.post('/api/auth/setup', authRateLimiter, (req, res) => {
+  if (hasEnvAdminPassword()) {
+    return res.status(403).json({ error: 'Admin password is already managed by server configuration.' });
+  }
+  const { password } = req.body || {};
+  if (!password || typeof password !== 'string' || password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+  }
+
+  const hash = hashPassword(password);
+  const result = db
+    .prepare('INSERT OR IGNORE INTO auth_config (key, value, updated_at) VALUES (?, ?, ?)')
+    .run('admin_password_hash', hash, Date.now());
+
+  if (result.changes !== 1) {
+    return res.status(403).json({ error: 'Admin account has already been initialized.' });
+  }
+
+  const session = issueSession('admin');
+  res.status(201).json({
+    token: session.token,
+    expiresAt: session.expiresAt,
+    role: 'admin',
+  });
+});
+
+app.post('/api/auth/login', authRateLimiter, (req, res) => {
+  const { password } = req.body || {};
+  if (!password || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Password is required.' });
+  }
+
+  let valid = false;
+  if (hasEnvAdminPassword()) {
+    valid = verifyPlaintextTimingSafe(password, process.env.BLDR_ADMIN_PASSWORD!);
+  } else {
+    const storedHash = getStoredAdminHash();
+    if (!storedHash) {
+      return res.status(403).json({ error: 'Setup required. Please create an admin password first.' });
+    }
+    valid = verifyPassword(password, storedHash);
+  }
+
+  if (!valid) {
+    return res.status(401).json({ error: 'Invalid password.' });
+  }
+
+  const session = issueSession('admin');
+  res.json({
+    token: session.token,
+    expiresAt: session.expiresAt,
+    role: 'admin',
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = extractBearerToken(req);
+  if (token) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+  }
+  res.json({ success: true });
+});
+
+// Protect all /api/* routes except /api/auth/*, ticket-authenticated /api/proxy/*, and ticket-authenticated /api/debug/report_error
+app.use('/api', (req, res, next) => {
+  if (req.path.startsWith('/auth/')) return next();
+  if (req.path.startsWith('/proxy/')) return next();
+  if (req.path === '/debug/report_error') return next();
+  return requireAuth(req, res, next);
+});
+
+// --- Preview Ticket Issuance (Authenticated) ---
+
+app.post('/api/projects/:projectId/preview-ticket', (req, res) => {
+  try {
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, req.params.projectId);
+    const projectId = path.basename(projectDir);
+    const { ticket, expiresAt } = issuePreviewTicket(projectId);
+    res.json({ ticket, expiresAt });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- Server-Enforced Approval Workflow (Authenticated) ---
+
+app.get('/api/approvals', (req, res) => {
+  const projectId = req.query.projectId as string | undefined;
+  try {
+    const rows = projectId
+      ? db
+          .prepare('SELECT id, project_id, tool, target, diff, hash_before, status, requested_by, created_at, expires_at, decided_at FROM pending_approvals WHERE project_id = ? ORDER BY created_at DESC LIMIT 50')
+          .all(path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId)))
+      : db
+          .prepare('SELECT id, project_id, tool, target, diff, hash_before, status, requested_by, created_at, expires_at, decided_at FROM pending_approvals ORDER BY created_at DESC LIMIT 50')
+          .all();
+    res.json(rows);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/approvals/request', async (req, res) => {
+  const { projectId, tool, args, requestedBy } = req.body || {};
+  if (!projectId || !tool || !GATED_TOOLS.has(tool)) {
+    return res.status(400).json({ error: `Unsupported or missing approval tool: ${tool}` });
+  }
+
+  try {
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(projectDir);
+    const toolArgs = args && typeof args === 'object' ? args : {};
+
+    let target = '';
+    let diffText = '';
+    let added = 0;
+    let removed = 0;
+    let exists = false;
+    let hashBefore: string | null = null;
+    let commandPreview: { bin: string; args: string[]; display: string } | undefined;
+    let normalizedPayload: Record<string, any> = {};
+
+    if (tool === 'write_file' || tool === 'generate_pkml') {
+      const targetPath = tool === 'generate_pkml' ? 'PKML.md' : toolArgs.path;
+      const proposedContent = typeof toolArgs.content === 'string' ? toolArgs.content : '';
+      if (!targetPath || typeof targetPath !== 'string') {
+        return res.status(400).json({ error: 'path is required' });
+      }
+      const current = await readCurrentHashIfExists(safeProjectId, targetPath);
+      const diffRes = createUnifiedDiff(targetPath, current.content, proposedContent);
+      target = targetPath;
+      exists = current.exists;
+      hashBefore = current.hash;
+      diffText = diffRes.diff;
+      added = diffRes.added;
+      removed = diffRes.removed;
+      normalizedPayload = { path: targetPath, content: proposedContent };
+    } else if (tool === 'replace_in_file') {
+      const { path: targetPath, find, replace } = toolArgs;
+      if (!targetPath || typeof find !== 'string' || typeof replace !== 'string') {
+        return res.status(400).json({ error: 'path, find, and replace are required' });
+      }
+      const current = await readCurrentHashIfExists(safeProjectId, targetPath);
+      if (!current.exists) {
+        return res.status(404).json({ error: `File not found: ${targetPath}` });
+      }
+      if (!current.content.includes(find)) {
+        return res.status(400).json({ error: 'Target content not found in file' });
+      }
+      const proposedContent = current.content.split(find).join(replace);
+      const diffRes = createUnifiedDiff(targetPath, current.content, proposedContent);
+      target = targetPath;
+      exists = true;
+      hashBefore = current.hash;
+      diffText = diffRes.diff;
+      added = diffRes.added;
+      removed = diffRes.removed;
+      normalizedPayload = { path: targetPath, find, replace };
+    } else if (tool === 'delete_file') {
+      const { path: targetPath } = toolArgs;
+      if (!targetPath || typeof targetPath !== 'string') {
+        return res.status(400).json({ error: 'path is required' });
+      }
+      const current = await readCurrentHashIfExists(safeProjectId, targetPath);
+      const diffRes = createUnifiedDiff(targetPath, current.content, '');
+      target = targetPath;
+      exists = current.exists;
+      hashBefore = current.hash;
+      diffText = diffRes.diff;
+      added = diffRes.added;
+      removed = diffRes.removed;
+      normalizedPayload = { path: targetPath };
+    } else if (tool === 'rename_file') {
+      const { path: oldPath, newPath } = toolArgs;
+      if (!oldPath || !newPath || typeof oldPath !== 'string' || typeof newPath !== 'string') {
+        return res.status(400).json({ error: 'path and newPath are required' });
+      }
+      resolveSafePath(WORKSPACE_ROOT, safeProjectId, newPath);
+      const current = await readCurrentHashIfExists(safeProjectId, oldPath);
+      target = `${oldPath} -> ${newPath}`;
+      exists = current.exists;
+      hashBefore = current.hash;
+      diffText = `--- a/${oldPath}\n+++ b/${newPath}\nrename from ${oldPath}\nrename to ${newPath}`;
+      normalizedPayload = { path: oldPath, newPath };
+    } else if (tool === 'run_shell') {
+      const parsed = parseSafeShellCommand(toolArgs.command);
+      target = parsed.display;
+      commandPreview = parsed;
+      diffText = `$ ${parsed.display}\n(executable: ${parsed.bin}, args: ${JSON.stringify(parsed.args)})`;
+      normalizedPayload = { command: toolArgs.command };
+    }
+
+    const id = uuidv4();
+    const now = Date.now();
+    const expiresAt = now + APPROVAL_TTL_MS;
+    const fingerprint = computeApprovalFingerprint(safeProjectId, tool, normalizedPayload);
+
+    db.prepare(`
+      INSERT INTO pending_approvals
+        (id, project_id, tool, target, fingerprint, payload, diff, hash_before, status, requested_by, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+    `).run(
+      id,
+      safeProjectId,
+      tool,
+      target,
+      fingerprint,
+      JSON.stringify(normalizedPayload),
+      diffText,
+      hashBefore,
+      requestedBy || 'ai',
+      now,
+      expiresAt
+    );
+
+    if (telemetry) {
+      telemetry.logEvent({
+        projectId: safeProjectId,
+        sessionId: 'approval-gate',
+        category: EventCategory.AUDIT,
+        type: 'APPROVAL_REQUESTED',
+        actor: requestedBy === 'user' ? 'user' : 'ai',
+        replayable: false,
+        payload: { approvalId: id, tool, target, added, removed },
+      });
+    }
+
+    res.status(201).json({
+      approvalId: id,
+      projectId: safeProjectId,
+      tool,
+      target,
+      exists,
+      diff: diffText,
+      stats: { added, removed },
+      hashBefore,
+      commandPreview,
+      expiresAt,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/approvals/:id/decide', (req, res) => {
+  const { id } = req.params;
+  const { decision } = req.body || {};
+  if (decision !== 'approve' && decision !== 'reject') {
+    return res.status(400).json({ error: 'decision must be "approve" or "reject"' });
+  }
+
+  const row = db.prepare('SELECT * FROM pending_approvals WHERE id = ?').get(id) as any;
+  if (!row) {
+    return res.status(404).json({ error: 'Approval request not found' });
+  }
+  if (row.expires_at < Date.now()) {
+    db.prepare("UPDATE pending_approvals SET status = 'expired' WHERE id = ? AND status = 'pending'").run(id);
+    return res.status(409).json({ error: 'Approval request has expired' });
+  }
+  if (row.status !== 'pending') {
+    return res.status(409).json({ error: `Approval already decided (${row.status})` });
+  }
+
+  const newStatus = decision === 'approve' ? 'approved' : 'rejected';
+  const updated = db
+    .prepare("UPDATE pending_approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+    .run(newStatus, Date.now(), id);
+
+  if (updated.changes !== 1) {
+    return res.status(409).json({ error: 'Approval state changed concurrently' });
+  }
+
+  if (telemetry) {
+    telemetry.logEvent({
+      projectId: row.project_id,
+      sessionId: 'approval-gate',
+      category: EventCategory.AUDIT,
+      type: decision === 'approve' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
+      actor: 'user',
+      replayable: false,
+      payload: { approvalId: id, tool: row.tool, target: row.target },
+    });
+  }
+
+  res.json({ success: true, approvalId: id, status: newStatus });
+});
 
 // --- API Routes ---
 
@@ -568,7 +1121,7 @@ app.get('/api/inspector/artifacts', async (req, res) => {
 });
 
 app.get('/api/debug/metrics', async (req, res) => {
-  const metrics = db.prepare('SELECT * FROM debug_events WHERE type = "METRIC" ORDER BY timestamp DESC LIMIT 50').all();
+  const metrics = db.prepare("SELECT * FROM debug_events WHERE type = 'METRIC' ORDER BY timestamp DESC LIMIT 50").all();
   res.json(metrics.map((m: any) => ({
     ...m,
     payload: JSON.parse(m.payload)
@@ -637,7 +1190,13 @@ ${content}`;
 
 app.get('/api/proxy/:projectId/*', async (req, res) => {
   const { projectId } = req.params;
-  const filePath = req.params[0] || 'index.html';
+  const filePath = (req.params as any)[0] || 'index.html';
+
+  const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : null;
+  const hasValidSession = !!verifySessionToken(extractBearerToken(req));
+  if (!hasValidSession && !verifyPreviewTicket(ticket, projectId)) {
+    return res.status(401).send('Preview ticket required');
+  }
   
   try {
     const fullPath = sanitizePath(projectId, filePath);
@@ -824,6 +1383,36 @@ app.post('/api/ai', async (req, res) => {
   }
 });
 
+// Server-side Gemini Chat Proxy (keeps GEMINI_API_KEY strictly on server)
+app.post('/api/ai/gemini', sensitiveRateLimiter, async (req, res) => {
+  const { model, contents, config } = req.body || {};
+  if (!process.env.GEMINI_API_KEY) {
+    return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+  }
+  if (!Array.isArray(contents)) {
+    return res.status(400).json({ error: 'contents array is required' });
+  }
+  const allowedModels = new Set(['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.0-flash']);
+  const selectedModel = typeof model === 'string' && allowedModels.has(model) ? model : 'gemini-2.5-flash';
+
+  try {
+    const response = await genAI.models.generateContent({
+      model: selectedModel,
+      contents,
+      config,
+    } as any);
+    res.json({
+      text: response.text || '',
+      candidates: response.candidates || [],
+      usageMetadata: response.usageMetadata || null,
+      model: selectedModel,
+    });
+  } catch (err: any) {
+    console.error('[Gemini Proxy Error]:', err.message);
+    res.status(500).json({ error: err.message || 'Gemini request failed' });
+  }
+});
+
 // Chat Persistence
 app.get('/api/projects/:projectId/chat', (req, res) => {
   const { projectId } = req.params;
@@ -851,23 +1440,17 @@ app.get('/api/projects/:projectId/repositories', (req, res) => {
 // New Tools: search_files and replace_in_file
 app.post('/api/tools/search_files', async (req, res) => {
   const { projectId, query, path: searchSubPath } = req.body;
+  if (!query || typeof query !== 'string') {
+    return res.status(400).json({ error: 'query is required' });
+  }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const targetDir = searchSubPath ? path.join(projectDir, searchSubPath) : projectDir;
-    
-    // Sanitize searchSubPath to prevent directory traversal
-    if (searchSubPath) {
-      const resolvedTarget = path.resolve(projectDir, searchSubPath);
-      if (!resolvedTarget.startsWith(projectDir)) {
-        throw new Error('Path traversal attempt blocked in search_files');
-      }
-    }
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const targetDir = searchSubPath ? resolveSafePath(WORKSPACE_ROOT, projectId, searchSubPath).fullPath : projectDir;
 
-    const { stdout } = await execFileAsync('grep', ['-rInI', query, '.'], { cwd: targetDir });
+    const { stdout } = await execFileAsync('grep', ['-rInI', '--', query, '.'], { cwd: targetDir });
     const lines = stdout.split('\n').filter(l => l.trim());
     const results = lines.map(line => {
       const [filePath, lineNo, ...rest] = line.split(':');
-      // If we searched in a subpath, we should prepend the subpath to the results
       const finalPath = searchSubPath ? path.join(searchSubPath, filePath) : filePath;
       return { path: finalPath, line: parseInt(lineNo), content: rest.join(':').trim() };
     });
@@ -879,15 +1462,21 @@ app.post('/api/tools/search_files', async (req, res) => {
 });
 
 app.post('/api/tools/delete_file', async (req, res) => {
-  const { projectId, path: filePath, sessionId } = req.body;
+  const { projectId, path: filePath, sessionId, approvalId } = req.body;
+  if (!projectId || !filePath) return res.status(400).json({ error: 'projectId and path are required' });
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    const current = await readCurrentHashIfExists(safeProjectId, filePath);
+    const check = consumeApprovedAction(safeProjectId, 'delete_file', approvalId, { path: filePath }, current.hash);
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
     const event = await mutationService.executeMutation({
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'ai-session',
       actor: 'ai',
       type: 'delete',
       path: filePath,
-      metadata: { correlationId: uuidv4() }
+      metadata: { correlationId: uuidv4(), approvalId }
     });
     res.json({ success: true, eventId: event.eventId });
   } catch (err: any) {
@@ -896,33 +1485,48 @@ app.post('/api/tools/delete_file', async (req, res) => {
 });
 
 app.post('/api/tools/replace_in_file', async (req, res) => {
-  const { projectId, path: filePath, find, replace, dry_run, sessionId } = req.body;
+  const { projectId, path: filePath, find, replace, dry_run, sessionId, approvalId } = req.body;
+  if (!projectId || !filePath || typeof find !== 'string' || typeof replace !== 'string') {
+    return res.status(400).json({ error: 'projectId, path, find, and replace are required' });
+  }
   try {
-    const fullPath = sanitizePath(projectId, filePath);
-    const content = await fs.readFile(fullPath, 'utf-8');
-    
-    if (!content.includes(find)) {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    const current = await readCurrentHashIfExists(safeProjectId, filePath);
+    if (!current.exists) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    if (!current.content.includes(find)) {
       return res.status(400).json({ error: 'Target content not found in file' });
     }
 
-    const newContent = content.replace(new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), replace);
-    
+    const newContent = current.content.split(find).join(replace);
     if (dry_run) {
-      return res.json({ 
-        success: true, 
+      const diffRes = createUnifiedDiff(filePath, current.content, newContent);
+      return res.json({
+        success: true,
         message: 'Dry run complete. No changes made.',
-        diff: { path: filePath, find, replace }
+        diff: diffRes.diff,
+        stats: { added: diffRes.added, removed: diffRes.removed },
       });
     }
 
+    const check = consumeApprovedAction(
+      safeProjectId,
+      'replace_in_file',
+      approvalId,
+      { path: filePath, find, replace },
+      current.hash
+    );
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
     const event = await mutationService.executeMutation({
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'ai-session',
       actor: 'ai',
       type: 'write',
       path: filePath,
       content: newContent,
-      metadata: { correlationId: uuidv4() }
+      metadata: { correlationId: uuidv4(), approvalId }
     });
 
     res.json({ success: true, message: 'Replacement successful', eventId: event.eventId });
@@ -934,7 +1538,10 @@ app.post('/api/tools/replace_in_file', async (req, res) => {
 // GitHub Import (Advanced: Workshop Support)
 app.post('/api/import/github', async (req, res) => {
   const { url, name, projectId: existingProjectId, type, tags } = req.body;
-  const id = existingProjectId || uuidv4();
+  if (!url || typeof url !== 'string') {
+    return res.status(400).json({ error: 'GitHub repository URL is required' });
+  }
+  const id = existingProjectId ? path.basename(resolveProjectDir(WORKSPACE_ROOT, existingProjectId)) : uuidv4();
   const repoId = uuidv4();
   
   try {
@@ -943,26 +1550,36 @@ app.post('/api/import/github', async (req, res) => {
       zipUrl = `${url.replace(/\/$/, '')}/archive/refs/heads/main.zip`;
     }
 
-    console.log(`Downloading ZIP from ${zipUrl}`);
-    const response = await axios.get(zipUrl, { responseType: 'arraybuffer' });
-    console.log(`Downloaded ${response.data.byteLength} bytes`);
+    const validatedUrl = validateExternalUrl(zipUrl, {
+      allowedHosts: ['github.com', 'codeload.github.com', 'api.github.com'],
+      allowHttp: false,
+    });
+
+    console.log(`Downloading ZIP from ${validatedUrl.toString()}`);
+    const response = await axios.get(validatedUrl.toString(), {
+      responseType: 'arraybuffer',
+      timeout: 30000,
+      maxContentLength: 50 * 1024 * 1024,
+      maxRedirects: 3,
+      beforeRedirect: (options: any) => {
+        const redirectHost = (options.hostname || '').toLowerCase();
+        if (!['github.com', 'codeload.github.com', 'api.github.com'].includes(redirectHost)) {
+          throw new Error(`Redirect to disallowed host blocked: ${redirectHost}`);
+        }
+      },
+    });
     const zip = new AdmZip(Buffer.from(response.data));
-    const projectDir = path.join(WORKSPACE_ROOT, id);
-    console.log(`Target project directory: ${projectDir}`);
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, id);
     
-    // If it's a new project, create entry
     if (!existingProjectId) {
-      console.log(`Creating new project entry: ${id}`);
       db.prepare('INSERT INTO projects (id, name) VALUES (?, ?)').run(id, name || 'New Workspace');
       await fs.mkdir(projectDir, { recursive: true });
     }
 
-    // Determine path prefix for this repo (e.g. services/my-repo)
-    // If it's the first repo in a workspace, we might put it in root or a subdir
-    // For CCC style, let's put it in a subdir if it's a workspace
-    const repoSlug = name || url.split('/').pop().replace('.git', '');
+    const rawSlug = name || validatedUrl.pathname.split('/').filter(Boolean).pop()?.replace('.git', '') || 'repo';
+    const repoSlug = rawSlug.replace(/[^a-zA-Z0-9._-]/g, '_');
     const pathPrefix = existingProjectId ? `services/${repoSlug}` : '';
-    const repoTargetDir = path.join(projectDir, pathPrefix);
+    const { fullPath: repoTargetDir } = resolveSafePath(WORKSPACE_ROOT, id, pathPrefix);
     
     if (!existsSync(repoTargetDir)) {
       await fs.mkdir(repoTargetDir, { recursive: true });
@@ -972,14 +1589,11 @@ app.post('/api/import/github', async (req, res) => {
       .run(repoId, id, repoSlug, url, pathPrefix, type || 'unknown', tags || '');
 
     const zipEntries = zip.getEntries();
-    console.log(`ZIP has ${zipEntries.length} entries`);
     const ignoreList = ['node_modules/', 'dist/', 'build/', '.git/', 'coverage/', '.next/'];
     
     let filesCreated = 0;
-    // Check if the ZIP has a common top-level directory (GitHub style)
     const topLevelDirs = new Set(zipEntries.map(e => e.entryName.split('/')[0]));
     const hasTopLevelDir = topLevelDirs.size === 1 && zipEntries.every(e => e.entryName.startsWith(Array.from(topLevelDirs)[0] + '/'));
-    console.log(`Detected ZIP structure: ${hasTopLevelDir ? 'Has top-level directory' : 'Flat or multiple roots'}`);
 
     for (const entry of zipEntries) {
       if (entry.isDirectory) continue;
@@ -992,10 +1606,9 @@ app.post('/api/import/github', async (req, res) => {
       if (!fileNameInsideRepo) continue;
 
       const fullRelativePath = path.join(pathPrefix, fileNameInsideRepo);
-      const filePath = path.join(projectDir, fullRelativePath);
-      const dirPath = path.dirname(filePath);
-      
       try {
+        // Confine extracted path inside project workspace (prevents Zip Slip)
+        resolveSafePath(WORKSPACE_ROOT, id, fullRelativePath);
         const content = entry.getData();
         await mutationService.executeMutation({
           projectId: id,
@@ -1017,7 +1630,6 @@ app.post('/api/import/github', async (req, res) => {
         console.error(`Failed to create file ${fullRelativePath}:`, err.message);
       }
     }
-    console.log(`Extracted and created ${filesCreated} files in database and filesystem`);
 
     const cccResult = await ccc.run(id);
     await generateProjectContext(id);
@@ -1026,35 +1638,36 @@ app.post('/api/import/github', async (req, res) => {
       projectId: id,
       type: 'git:import',
       gitRef: { branch: 'main', commit: 'head' },
-      payload: { url, name, filesCreated, ccc: cccResult }
+      payload: { url, name: repoSlug, filesCreated, ccc: cccResult }
     });
 
     io.to(id).emit('fs_event', { type: 'sync_complete', projectId: id });
     res.json({ id, repoId });
   } catch (error: any) {
     console.error('Import failed:', error);
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
 app.post('/api/projects/:projectId/upload', upload.array('files'), async (req, res) => {
   const { projectId } = req.params;
-  const { path: uploadPath } = req.body; // Optional subdirectory
+  const { path: uploadPath } = req.body;
   const files = req.files as Express.Multer.File[];
   
   if (!files || files.length === 0) {
     return res.status(400).json({ error: 'No files uploaded' });
   }
 
-  const projectDir = path.join(WORKSPACE_ROOT, projectId);
-  
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
     for (const file of files) {
-      const targetRelPath = path.join(uploadPath || '', file.originalname);
+      const safeName = path.basename(file.originalname);
+      const targetRelPath = uploadPath ? path.join(uploadPath, safeName) : safeName;
+      resolveSafePath(WORKSPACE_ROOT, safeProjectId, targetRelPath);
       const content = await fs.readFile(file.path);
       
       await mutationService.executeMutation({
-        projectId,
+        projectId: safeProjectId,
         sessionId: 'upload-session',
         actor: 'user',
         type: 'write',
@@ -1062,24 +1675,24 @@ app.post('/api/projects/:projectId/upload', upload.array('files'), async (req, r
         content,
         skipCCC: true
       });
-      
-      await fs.unlink(file.path);
     }
     
-    const cccResult = await ccc.run(projectId);
-    await generateProjectContext(projectId);
+    const cccResult = await ccc.run(safeProjectId);
+    await generateProjectContext(safeProjectId);
 
     emitDebugEvent(io, {
-      projectId,
+      projectId: safeProjectId,
       type: 'fs:change',
       gitRef: { branch: 'main', commit: 'head' },
       payload: { event: 'upload', count: files.length, ccc: cccResult }
     });
 
-    io.to(projectId).emit('fs_event', { type: 'sync_complete', projectId });
+    io.to(safeProjectId).emit('fs_event', { type: 'sync_complete', projectId: safeProjectId });
     res.json({ success: true, count: files.length });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
+  } finally {
+    await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => undefined)));
   }
 });
 
@@ -1094,13 +1707,13 @@ app.post('/api/import/zip', upload.single('file'), async (req, res) => {
 
   try {
     const zip = new AdmZip(req.file.path);
-    const projectDir = path.join(WORKSPACE_ROOT, id);
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, id);
     
     db.prepare('INSERT INTO projects (id, name) VALUES (?, ?)').run(id, name || 'Uploaded Workspace');
     await fs.mkdir(projectDir, { recursive: true });
 
-    const pathPrefix = ''; // Root for ZIP uploads usually
-    const repoSlug = name || 'main-repo';
+    const pathPrefix = '';
+    const repoSlug = (name || 'main-repo').replace(/[^a-zA-Z0-9._-]/g, '_');
     
     db.prepare('INSERT INTO repositories (id, project_id, name, path_prefix, type) VALUES (?, ?, ?, ?, ?)')
       .run(repoId, id, repoSlug, pathPrefix, 'uploaded');
@@ -1108,7 +1721,6 @@ app.post('/api/import/zip', upload.single('file'), async (req, res) => {
     const zipEntries = zip.getEntries();
     const ignoreList = ['node_modules/', 'dist/', 'build/', '.git/', 'coverage/', '.next/', '__MACOSX'];
     
-    // Detect root folder
     let commonRoot = '';
     const topLevelEntries = zipEntries.filter(e => !e.entryName.includes('/') || (e.isDirectory && e.entryName.split('/').length === 2 && e.entryName.endsWith('/')));
     if (topLevelEntries.length === 1 && topLevelEntries[0].isDirectory) {
@@ -1125,38 +1737,44 @@ app.post('/api/import/zip', upload.single('file'), async (req, res) => {
       }
       if (!entryName) continue;
 
-      const filePath = path.join(projectDir, entryName);
-      const dirPath = path.dirname(filePath);
-      
-      if (!existsSync(dirPath)) {
-        await fs.mkdir(dirPath, { recursive: true });
+      try {
+        // Prevent Zip Slip and route every write through WorkspaceMutationService
+        const { relPath } = resolveSafePath(WORKSPACE_ROOT, id, entryName);
+        const content = entry.getData();
+        await mutationService.executeMutation({
+          projectId: id,
+          sessionId: 'zip-upload',
+          actor: 'system',
+          type: 'write',
+          path: relPath,
+          content,
+          skipCCC: true
+        });
+        db.prepare('UPDATE files SET repository_id = ? WHERE project_id = ? AND path = ?')
+          .run(repoId, id, relPath);
+      } catch (entryErr: any) {
+        console.warn(`Skipped unsafe ZIP entry "${entryName}":`, entryErr.message);
       }
-
-      const content = entry.getData();
-      await fs.writeFile(filePath, content);
-
-      db.prepare('INSERT OR REPLACE INTO files (project_id, repository_id, path, size) VALUES (?, ?, ?, ?)')
-        .run(id, repoId, entryName, content.length);
     }
 
     await ccc.run(id);
     await generateProjectContext(id);
-    
-    // Cleanup upload
-    await fs.unlink(req.file.path);
 
     res.json({ id, repoId });
   } catch (error: any) {
     console.error('ZIP Import failed:', error);
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
+  } finally {
+    await fs.unlink(req.file.path).catch(() => undefined);
   }
 });
 
 app.get('/api/projects/:projectId/export', async (req, res) => {
   const { projectId } = req.params;
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const project = db.prepare('SELECT name FROM projects WHERE id = ?').get(projectId) as any;
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(projectDir);
+    const project = db.prepare('SELECT name FROM projects WHERE id = ?').get(safeProjectId) as any;
     
     if (!existsSync(projectDir)) {
       return res.status(404).json({ error: 'Project directory not found' });
@@ -1171,24 +1789,50 @@ app.get('/api/projects/:projectId/export', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}.zip"`);
     res.send(buffer);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Safe project health check (authenticated, allowlisted lint only)
+app.get('/api/projects/:projectId/health', async (req, res) => {
+  try {
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, req.params.projectId);
+    if (!existsSync(path.join(projectDir, 'package.json'))) {
+      return res.json({ status: 'healthy', stdout: '', stderr: '' });
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync('npm', ['run', 'lint'], {
+        cwd: projectDir,
+        timeout: 20000,
+      });
+      res.json({ status: stderr ? 'warning' : 'healthy', stdout, stderr });
+    } catch (lintErr: any) {
+      res.json({
+        status: 'warning',
+        stdout: lintErr.stdout || '',
+        stderr: lintErr.stderr || lintErr.message,
+      });
+    }
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
 
 app.post('/api/projects/:projectId/reset-sync', async (req, res) => {
   const { projectId } = req.params;
   try {
-    db.prepare('DELETE FROM files WHERE project_id = ?').run(projectId);
-    await forceFileSync(projectId);
-    await generateProjectContext(projectId);
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    db.prepare('DELETE FROM files WHERE project_id = ?').run(safeProjectId);
+    await forceFileSync(safeProjectId);
+    await generateProjectContext(safeProjectId);
     res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
 async function forceFileSync(projectId: string) {
-  const projectDir = path.join(WORKSPACE_ROOT, projectId);
+  const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
   if (!existsSync(projectDir)) {
     console.error(`[forceFileSync] Directory not found: ${projectDir}`);
     return;
@@ -1271,10 +1915,34 @@ app.get('/api/files/:projectId/content', async (req, res) => {
   }
 });
 
-app.post('/api/tools/align_check', async (req, res) => {
-  const { projectId, requirement } = req.body;
+// Direct authenticated user save (for manual CodeMirror edits, distinct from AI tool approvals)
+app.put('/api/files/:projectId/content', async (req, res) => {
+  const { projectId } = req.params;
+  const { path: filePath, content } = req.body || {};
+  if (!filePath || typeof filePath !== 'string' || typeof content !== 'string') {
+    return res.status(400).json({ error: 'path and string content are required' });
+  }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    resolveSafePath(WORKSPACE_ROOT, safeProjectId, filePath);
+    const event = await mutationService.executeMutation({
+      projectId: safeProjectId,
+      sessionId: 'editor-session',
+      actor: 'user',
+      type: 'write',
+      path: filePath,
+      content,
+    });
+    res.json({ success: true, eventId: event.eventId });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/tools/align_check', async (req, res) => {
+  const { projectId } = req.body;
+  try {
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
     const workspacePath = path.join(projectDir, '.bldr/WORKSPACE.md');
     const llmPath = path.join(projectDir, '.bldr/LLM.md');
     
@@ -1295,16 +1963,30 @@ app.post('/api/tools/align_check', async (req, res) => {
 });
 
 app.post('/api/tools/generate_pkml', async (req, res) => {
-  const { projectId, content, sessionId } = req.body; 
+  const { projectId, content, sessionId, approvalId } = req.body; 
+  if (!projectId || typeof content !== 'string') {
+    return res.status(400).json({ error: 'projectId and content are required' });
+  }
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    const current = await readCurrentHashIfExists(safeProjectId, 'PKML.md');
+    const check = consumeApprovedAction(
+      safeProjectId,
+      'generate_pkml',
+      approvalId,
+      { path: 'PKML.md', content },
+      current.hash
+    );
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
     const event = await mutationService.executeMutation({
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'ai-session',
       actor: 'ai',
       type: 'write',
       path: 'PKML.md',
       content,
-      metadata: { correlationId: uuidv4() }
+      metadata: { correlationId: uuidv4(), approvalId }
     });
     res.json({ success: true, eventId: event.eventId });
   } catch (err: any) {
@@ -1350,14 +2032,28 @@ app.post('/api/tools/read_file', async (req, res) => {
 });
 
 app.post('/api/tools/write_file', async (req, res) => {
-  const { projectId, path: filePath, content, sessionId } = req.body;
+  const { projectId, path: filePath, content, sessionId, approvalId } = req.body;
+  if (!projectId || !filePath || typeof content !== 'string') {
+    return res.status(400).json({ error: 'projectId, path, and content are required' });
+  }
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    const current = await readCurrentHashIfExists(safeProjectId, filePath);
+    const check = consumeApprovedAction(
+      safeProjectId,
+      'write_file',
+      approvalId,
+      { path: filePath, content },
+      current.hash
+    );
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
     const artifact = await pluginRuntime.executeTool('system.filesystem', {
       action: 'write',
       path: filePath,
       content
     }, {
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'ai-session',
       workspacePath: WORKSPACE_ROOT,
       runtime: { timestamp: Date.now(), environment: 'desktop' }
@@ -1370,14 +2066,29 @@ app.post('/api/tools/write_file', async (req, res) => {
 });
 
 app.post('/api/tools/rename_file', async (req, res) => {
-  const { projectId, path: oldPath, newPath, sessionId } = req.body;
+  const { projectId, path: oldPath, newPath, sessionId, approvalId } = req.body;
+  if (!projectId || !oldPath || !newPath) {
+    return res.status(400).json({ error: 'projectId, path, and newPath are required' });
+  }
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    resolveSafePath(WORKSPACE_ROOT, safeProjectId, newPath);
+    const current = await readCurrentHashIfExists(safeProjectId, oldPath);
+    const check = consumeApprovedAction(
+      safeProjectId,
+      'rename_file',
+      approvalId,
+      { path: oldPath, newPath },
+      current.hash
+    );
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
     const artifact = await pluginRuntime.executeTool('system.filesystem', {
       action: 'rename',
       path: oldPath,
       newPath
     }, {
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'ai-session',
       workspacePath: WORKSPACE_ROOT,
       runtime: { timestamp: Date.now(), environment: 'desktop' }
@@ -1426,36 +2137,42 @@ app.post('/api/tools/generate_video', async (req, res) => {
 
 app.post('/api/tools/search_code', async (req, res) => {
   const { projectId, query, isRegex } = req.body;
+  if (!query || typeof query !== 'string') {
+    return res.status(400).json({ error: 'query is required' });
+  }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    // Use grep -rIn for powerful search. -I skips binary files.
-    const grepArgs = isRegex ? ['-rInE', query, '.'] : ['-rInI', query, '.'];
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const grepArgs = isRegex ? ['-rInE', '--', query, '.'] : ['-rInI', '--', query, '.'];
     const { stdout } = await execFileAsync('grep', grepArgs, { 
       cwd: projectDir,
-      maxBuffer: 1024 * 1024 // 1MB buffer for search results
+      maxBuffer: 1024 * 1024
     });
     res.json({ results: stdout });
   } catch (err: any) {
-    if (err.code === 1) return res.json({ results: '' }); // No matches found
+    if (err.code === 1) return res.json({ results: '' });
     res.status(500).json({ error: err.message });
   }
 });
 
 app.post('/api/tools/audit_files', async (req, res) => {
   const { projectId, paths } = req.body;
+  if (!Array.isArray(paths)) {
+    return res.status(400).json({ error: 'paths array is required' });
+  }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(projectDir);
     const auditData: any = {};
     
-    // Read LLM.md for architectural context if it exists
     try {
-      auditData.architecture = await fs.readFile(path.join(projectDir, '.bldr/LLM.md'), 'utf-8');
+      auditData.architecture = await fs.readFile(resolveSafePath(WORKSPACE_ROOT, safeProjectId, '.bldr/LLM.md').fullPath, 'utf-8');
     } catch {}
 
-    const filesContent = await Promise.all((paths as string[]).map(async (p) => {
+    const filesContent = await Promise.all(paths.map(async (p: string) => {
       try {
-        const content = await fs.readFile(path.join(projectDir, p), 'utf-8');
-        return { path: p, content };
+        const { fullPath, relPath } = resolveSafePath(WORKSPACE_ROOT, safeProjectId, p);
+        const content = await fs.readFile(fullPath, 'utf-8');
+        return { path: relPath, content };
       } catch {
         return null;
       }
@@ -1464,15 +2181,15 @@ app.post('/api/tools/audit_files', async (req, res) => {
     auditData.files = filesContent.filter(f => f !== null);
     res.json(auditData);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
 app.post('/api/tools/analyze_dependencies', async (req, res) => {
   const { projectId } = req.body;
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const files = db.prepare('SELECT path FROM files WHERE project_id = ?').all(projectId) as any[];
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const files = db.prepare('SELECT path FROM files WHERE project_id = ?').all(path.basename(projectDir)) as any[];
     
     // Filter for code files
     const codeFiles = files.filter(f => /\.(ts|tsx|js|jsx)$/.test(f.path));
@@ -1546,35 +2263,46 @@ app.post('/api/tools/get_ccc_status', async (req, res) => {
   }
 });
 
-app.post('/api/tools/run_shell', async (req, res) => {
-  const { projectId, command, sessionId } = req.body;
-  if (!command || typeof command !== 'string') {
-    return res.status(400).json({ error: 'Command string is required' });
+app.post('/api/tools/run_shell', sensitiveRateLimiter, async (req, res) => {
+  const { projectId, command, sessionId, approvalId } = req.body || {};
+  if (!projectId || !command || typeof command !== 'string') {
+    return res.status(400).json({ error: 'projectId and command string are required' });
   }
 
-  // Security hardening: Block dangerous system destruction patterns
-  const dangerousPatterns = [
-    /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*\s+)?(\/|~|\.\.)/i,
-    /\bmkfs\b/i,
-    /\bdd\s+if=/i,
-    /:(){ :\|:& };:/,
-    />\s*\/dev\/sd[a-z]/i
-  ];
-  if (dangerousPatterns.some(p => p.test(command))) {
-    return res.status(403).json({ error: 'Command blocked by security policy: forbidden destructive command pattern' });
+  let parsed;
+  try {
+    parsed = parseSafeShellCommand(command);
+  } catch (policyErr: any) {
+    return res.status(403).json({ error: policyErr.message });
   }
 
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const { stdout, stderr } = await execAsync(command, { cwd: projectDir, timeout: 30000 });
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(projectDir);
+
+    const check = consumeApprovedAction(
+      safeProjectId,
+      'run_shell',
+      approvalId,
+      { command },
+      null
+    );
+    if (check.ok === false) return res.status(check.status).json({ error: check.error });
+
+    const { stdout, stderr } = await execFileAsync(parsed.bin, parsed.args, {
+      cwd: projectDir,
+      timeout: 30000,
+      maxBuffer: 2 * 1024 * 1024,
+      shell: false,
+    });
     
     telemetry.logEvent({
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'shell-session',
       category: EventCategory.AUDIT,
       type: 'SHELL_COMMAND_EXECUTED',
       actor: 'user',
-      payload: { command, stdout, stderr }
+      payload: { command: parsed.display, bin: parsed.bin, args: parsed.args, stdout, stderr, approvalId }
     });
 
     res.json({ stdout, stderr });
@@ -1590,88 +2318,84 @@ app.post('/api/tools/run_shell', async (req, res) => {
 app.post('/api/tools/list_files', async (req, res) => {
   const { projectId } = req.body;
   try {
-    const files = db.prepare('SELECT path FROM files WHERE project_id = ?').all(projectId);
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+    const files = db.prepare('SELECT path FROM files WHERE project_id = ?').all(safeProjectId);
     res.json({ files: files.map((f: any) => f.path) });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
-// Git Integration
+// Git Integration (Protected by requireAuth + path/arg validation)
 app.post('/api/git/init', async (req, res) => {
   const { projectId } = req.body;
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
     await execFileAsync('git', ['init'], { cwd: projectDir });
     res.json({ success: true, message: 'Git initialized' });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
 app.post('/api/git/status', async (req, res) => {
   const { projectId } = req.body;
-  if (!projectId || projectId.includes('..') || projectId.includes('/') || projectId.includes('\\')) {
-    return res.status(400).json({ error: 'Invalid projectId' });
-  }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-      // --porcelain=v1 gives a stable, parser-friendly output
-      let stdout = '';
-      try {
-        const res = await execFileAsync('git', ['status', '--porcelain=v1'], { cwd: projectDir });
-        stdout = res.stdout;
-      } catch (gitErr: any) {
-        if (gitErr.message.includes('not a git repository')) {
-          console.warn(`[GitStatus] Project ${projectId} is not a git repository.`);
-          return res.json({ files: [] });
-        }
-        throw gitErr;
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    let stdout = '';
+    try {
+      const result = await execFileAsync('git', ['status', '--porcelain=v1'], { cwd: projectDir });
+      stdout = result.stdout;
+    } catch (gitErr: any) {
+      if (gitErr.message.includes('not a git repository')) {
+        return res.json({ files: [] });
       }
-      
-      // Parse status lines: "XY PATH"
-      const files = stdout.split('\n').filter(l => l.trim()).map(line => {
-      const x = line[0]; // Index status
-      const y = line[1]; // Work tree status
-      const path = line.slice(3);
+      throw gitErr;
+    }
+    
+    const files = stdout.split('\n').filter(l => l.trim()).map(line => {
+      const x = line[0];
+      const y = line[1];
+      const filePath = line.slice(3);
       
       let status: 'staged' | 'modified' | 'untracked' | 'deleted' = 'untracked';
       if (x === '?' && y === '?') status = 'untracked';
       else if (x !== ' ' && y === ' ') status = 'staged';
       else if (x === ' ' && y === 'M') status = 'modified';
-      else if (x === 'M' && y === 'M') status = 'modified'; // partially staged
+      else if (x === 'M' && y === 'M') status = 'modified';
       else if (x === 'D' || y === 'D') status = 'deleted';
-      else if (x !== ' ' && y !== ' ') status = 'staged'; // also staged/modified
+      else if (x !== ' ' && y !== ' ') status = 'staged';
 
-      return { path, status, x, y };
+      return { path: filePath, status, x, y };
     });
 
     res.json({ files });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
 app.get('/api/git/gitignore/:projectId', async (req, res) => {
   const { projectId } = req.params;
-  const filePath = path.join(WORKSPACE_ROOT, projectId, '.gitignore');
   try {
-    if (existsSync(filePath)) {
-      const content = await fs.readFile(filePath, 'utf-8');
+    const { fullPath } = resolveSafePath(WORKSPACE_ROOT, projectId, '.gitignore');
+    if (existsSync(fullPath)) {
+      const content = await fs.readFile(fullPath, 'utf-8');
       res.json({ content });
     } else {
       res.json({ content: '' });
     }
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
 app.post('/api/git/gitignore', async (req, res) => {
   const { projectId, content } = req.body;
   try {
+    const safeProjectId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
     await mutationService.executeMutation({
-      projectId,
+      projectId: safeProjectId,
       sessionId: 'git-config',
       actor: 'user',
       type: 'write',
@@ -1681,7 +2405,7 @@ app.post('/api/git/gitignore', async (req, res) => {
     });
     res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -1691,14 +2415,15 @@ app.post('/api/git/commit', async (req, res) => {
     return res.status(400).json({ error: 'Commit message required' });
   }
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeProjectId = path.basename(projectDir);
     await execFileAsync('git', ['add', '.'], { cwd: projectDir });
     const { stdout } = await execFileAsync('git', ['commit', '-m', message], { cwd: projectDir });
     
     const { stdout: hash } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: projectDir });
     
     telemetry.logEvent({
-      projectId,
+      projectId: safeProjectId,
       sessionId: sessionId || 'git-session',
       category: EventCategory.AUDIT,
       type: 'GIT_COMMIT_CREATED',
@@ -1713,14 +2438,24 @@ app.post('/api/git/commit', async (req, res) => {
   }
 });
 
-app.post('/api/git/push', async (req, res) => {
+app.post('/api/git/push', sensitiveRateLimiter, async (req, res) => {
   const { projectId, remote, branch } = req.body;
   try {
-    const projectDir = path.join(WORKSPACE_ROOT, projectId);
-    const { stdout } = await execFileAsync('git', ['push', remote || 'origin', branch || 'main'], { cwd: projectDir });
+    const projectDir = resolveProjectDir(WORKSPACE_ROOT, projectId);
+    const safeRemote = validateGitArg(remote || 'origin', 'remote');
+    const safeBranch = validateGitArg(branch || 'main', 'branch');
+    const { stdout } = await execFileAsync('git', ['push', '--', safeRemote, safeBranch], { cwd: projectDir });
+    telemetry.logEvent({
+      projectId: path.basename(projectDir),
+      sessionId: 'git-session',
+      category: EventCategory.AUDIT,
+      type: 'GIT_PUSH_EXECUTED',
+      actor: 'user',
+      payload: { remote: safeRemote, branch: safeBranch },
+    });
     res.json({ success: true, output: stdout });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -1845,7 +2580,11 @@ app.get('/api/debug/events/:projectId/causal/:causationId', async (req, res) => 
 });
 
 app.post('/api/debug/report_error', async (req, res) => {
-  const { projectId, message, source, line, column, type } = req.body;
+  const { projectId, message, source, line, column, type, ticket } = req.body || {};
+  const hasValidSession = !!verifySessionToken(extractBearerToken(req));
+  if (!hasValidSession && !verifyPreviewTicket(ticket || null, projectId)) {
+    return res.status(401).json({ error: 'Authentication or preview ticket required' });
+  }
   emitDebugEvent(io, {
     projectId,
     sessionId: 'sandbox-runtime',
@@ -1860,18 +2599,26 @@ app.post('/api/debug/report_error', async (req, res) => {
 app.get('/preview/:projectId/*', async (req, res) => {
   const { projectId } = req.params;
   const userPath = (req.params as any)[0] || 'index.html';
+  const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : null;
+  const hasValidSession = !!verifySessionToken(extractBearerToken(req));
+  if (!hasValidSession && !verifyPreviewTicket(ticket, projectId)) {
+    return res.status(401).send('Preview ticket required');
+  }
+
   try {
     const fullPath = sanitizePath(projectId, userPath);
     if (existsSync(fullPath)) {
       if (userPath.endsWith('.html')) {
         const content = await fs.readFile(fullPath, 'utf-8');
+        const safeProjectIdJson = safeJsonForScript(projectId);
+        const safeTicketJson = safeJsonForScript(ticket);
         const script = `
           <script>
             function reportToCHD(data) {
               fetch('/api/debug/report_error', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectId: '${projectId}', ...data })
+                body: JSON.stringify({ projectId: ${safeProjectIdJson}, ticket: ${safeTicketJson}, ...data })
               });
             }
 
@@ -1882,7 +2629,7 @@ app.get('/preview/:projectId/*', async (req, res) => {
                 line: lineno,
                 column: colno,
                 source: source
-              }, '*');
+              }, window.location.origin);
               reportToCHD({ type: 'error', message, source, line: lineno, column: colno });
             };
             console.error = (function(oldError) {
@@ -1892,7 +2639,7 @@ app.get('/preview/:projectId/*', async (req, res) => {
                 window.parent.postMessage({
                   type: 'SANDBOX_CONSOLE_ERROR',
                   args: args
-                }, '*');
+                }, window.location.origin);
                 reportToCHD({ type: 'console', message: args.join(' ') });
               };
             })(console.error);
@@ -1906,7 +2653,7 @@ app.get('/preview/:projectId/*', async (req, res) => {
       res.status(404).send('Not found');
     }
   } catch (error: any) {
-    res.status(500).send(error.message);
+    res.status(400).send(error.message);
   }
 });
 
@@ -1916,11 +2663,28 @@ let io: Server;
 async function startServer() {
   const httpServer = createServer(app);
   io = new Server(httpServer, {
-    cors: {
-      origin: '*',
-      methods: ['GET', 'POST']
+    allowRequest: (req, callback) => {
+      const allowed = isAllowedOrigin(
+        req.headers.origin,
+        req.headers.host,
+        process.env.BLDR_ALLOWED_ORIGINS
+      );
+      callback(null, allowed);
     },
     transports: ['websocket', 'polling']
+  });
+
+  // Authenticate every Socket.io connection using session Bearer token
+  io.use((socket, next) => {
+    const authToken = typeof socket.handshake.auth?.token === 'string'
+      ? socket.handshake.auth.token
+      : null;
+    const session = verifySessionToken(authToken);
+    if (!session) {
+      return next(new Error('Authentication required'));
+    }
+    socket.data.session = session;
+    next();
   });
 
   telemetry = new TelemetryService(db, io);
@@ -1987,12 +2751,15 @@ async function startServer() {
     console.log('Client connected:', socket.id);
     
     socket.on('join_project', (projectId) => {
-      socket.join(projectId);
-      if (!projectUsers[projectId]) projectUsers[projectId] = new Set();
-      projectUsers[projectId].add(socket.id);
-      
-      io.to(projectId).emit('presence_update', Array.from(projectUsers[projectId]).length);
-      console.log(`Socket ${socket.id} joined project ${projectId}`);
+      try {
+        const safeId = path.basename(resolveProjectDir(WORKSPACE_ROOT, projectId));
+        socket.join(safeId);
+        if (!projectUsers[safeId]) projectUsers[safeId] = new Set();
+        projectUsers[safeId].add(socket.id);
+        io.to(safeId).emit('presence_update', Array.from(projectUsers[safeId]).length);
+      } catch {
+        socket.emit('error', { message: 'Invalid projectId' });
+      }
     });
 
     socket.on('editor_change', ({ projectId, path, changes }) => {

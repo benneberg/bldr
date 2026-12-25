@@ -15,6 +15,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { DebugEvent } from '../../types';
 import { Socket } from 'socket.io-client';
+import { apiFetch } from '../../lib/api';
 
 interface DebuggerPanelProps {
   projectId: string;
@@ -28,7 +29,7 @@ export function DebuggerPanel({ projectId, socket }: DebuggerPanelProps) {
   useEffect(() => {
     const fetchEvents = async () => {
       try {
-        const res = await fetch(`/api/debug/events/${projectId}`);
+        const res = await apiFetch(`/api/debug/events/${projectId}`);
         const text = await res.text();
         
         if (!res.ok) {
@@ -85,15 +86,13 @@ export function DebuggerPanel({ projectId, socket }: DebuggerPanelProps) {
           <button 
             onClick={async () => {
               try {
-                const res = await fetch('/api/debug/db');
+                const res = await apiFetch('/api/debug/db');
                 const text = await res.text();
                 if (!res.ok) throw new Error(text);
                 const data = JSON.parse(text);
                 console.log('Database Debug:', data);
-                alert('DB info printed to console');
               } catch (e: any) {
                 console.error('[Debugger] DB Debug failed:', e.message);
-                alert('DB debug failed: ' + e.message);
               }
             }}
             className="p-1.5 hover:bg-white/5 rounded-lg text-mimo-text-muted transition-all"

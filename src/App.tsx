@@ -16,7 +16,9 @@ import {
   Maximize2,
   Minimize2,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  LogOut,
+  Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { io, Socket } from 'socket.io-client';
@@ -29,21 +31,35 @@ import { FileManagementMenu } from './components/panels/FileManagementMenu';
 import { DebuggerPanel } from './components/panels/DebuggerPanel';
 import { ToolInspector } from './components/ToolInspector';
 import { PluginOutputPanel } from './components/PluginOutputPanel';
+import { AuthGate } from './components/AuthGate';
+import { ApprovalCard, ApprovalPreview } from './components/DiffViewer';
+import { apiFetch, getAuthToken, setAuthToken, onUnauthorized } from './lib/api';
 import { Project, Message } from './types';
 
-// Global socket instance
-let socket: Socket;
+// Global socket instance (initialized only after authentication)
+let socket: Socket | null = null;
 
 export default function App() {
+  const [authState, setAuthState] = useState<{
+    checked: boolean;
+    authenticated: boolean;
+    setupRequired: boolean;
+    envOverride: boolean;
+  }>({ checked: false, authenticated: false, setupRequired: false, envOverride: false });
+
   const [activeTab, setActiveTab] = useState<'chat' | 'files' | 'preview' | 'arch' | 'debug' | 'inspector' | 'artifacts'>('chat');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [previewTicket, setPreviewTicket] = useState<string | null>(null);
+  const [previewPath, setPreviewPath] = useState<string>('');
   const [isLoading, setIsLoading] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isInfoOpen, setIsInfoOpen] = useState(false);
   const [planningMode, setPlanningMode] = useState(false);
   const [explanationRequest, setExplanationRequest] = useState<{ path: string; content: string } | null>(null);
-  const [terminalOutput, setTerminalOutput] = useState<string[]>(['bldr Terminal v1.0.0', 'Ready...']);
+  const [terminalOutput, setTerminalOutput] = useState<string[]>(['bldr Terminal v1.0.0', 'Ready (commands require approval)...']);
+  const [pendingTermApproval, setPendingTermApproval] = useState<{ preview: ApprovalPreview; command: string } | null>(null);
+  const [termApprovalBusy, setTermApprovalBusy] = useState(false);
   const [presenceCount, setPresenceCount] = useState(1);
   const [sandboxErrors, setSandboxErrors] = useState<any[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -65,44 +81,93 @@ export default function App() {
     }
   };
 
+  const checkAuthStatus = async () => {
+    try {
+      const res = await apiFetch('/api/auth/status');
+      const data = await res.json();
+      setAuthState({
+        checked: true,
+        authenticated: !!data.authenticated,
+        setupRequired: !!data.setupRequired,
+        envOverride: !!data.envOverride,
+      });
+    } catch {
+      setAuthState({ checked: true, authenticated: false, setupRequired: false, envOverride: false });
+    }
+  };
+
   useEffect(() => {
-    if (selectedProjectId) {
+    checkAuthStatus();
+    const unsub = onUnauthorized(() => {
+      if (socket) {
+        socket.disconnect();
+        socket = null;
+      }
+      setAuthState((prev) => ({ ...prev, authenticated: false }));
+    });
+    return unsub;
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    setAuthToken(null);
+    if (socket) {
+      socket.disconnect();
+      socket = null;
+    }
+    setPreviewTicket(null);
+    setSelectedProjectId(null);
+    setProjects([]);
+    await checkAuthStatus();
+  };
+
+  useEffect(() => {
+    if (selectedProjectId && authState.authenticated) {
       const runHealthCheck = async () => {
         try {
-          const res = await fetch('/api/tools/run_shell', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ projectId: selectedProjectId, command: 'npm run lint' })
-          });
-          const text = await res.text();
-          if (!res.ok) throw new Error(text);
-          const data = JSON.parse(text);
-          if (data.stderr || data.error) {
-            setHealthStatus({ 
-              status: 'warning', 
-              issues: [data.stderr || data.error] 
+          const res = await apiFetch(`/api/projects/${selectedProjectId}/health`);
+          if (!res.ok) throw new Error(await res.text());
+          const data = await res.json();
+          if (data.status === 'warning' || data.stderr) {
+            setHealthStatus({
+              status: 'warning',
+              issues: [data.stderr || 'Lint warnings detected'],
             });
           } else {
             setHealthStatus({ status: 'healthy', issues: [] });
           }
         } catch (e: any) {
-          if (e.message?.includes('Rate exceeded')) {
-            console.warn('[HealthCheck] Throttled by control plane.');
-            return;
-          }
           console.error('[HealthCheck] Failed:', e.message || e);
           setHealthStatus({ status: 'error', issues: ['Health check failed to execute'] });
         }
       };
+
+      const refreshPreviewTicket = async () => {
+        try {
+          const res = await apiFetch(`/api/projects/${selectedProjectId}/preview-ticket`, { method: 'POST' });
+          if (res.ok) {
+            const data = await res.json();
+            setPreviewTicket(data.ticket);
+          }
+        } catch {}
+      };
       
-      const interval = setInterval(runHealthCheck, 60000);
+      const healthInterval = setInterval(runHealthCheck, 60000);
+      const ticketInterval = setInterval(refreshPreviewTicket, 8 * 60 * 1000);
       runHealthCheck();
-      return () => clearInterval(interval);
+      refreshPreviewTicket();
+      return () => {
+        clearInterval(healthInterval);
+        clearInterval(ticketInterval);
+      };
     }
-  }, [selectedProjectId]);
+  }, [selectedProjectId, authState.authenticated]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'SANDBOX_ERROR') {
         setSandboxErrors(prev => [...prev, { ...event.data, timestamp: Date.now() }]);
       }
@@ -112,37 +177,38 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!authState.authenticated) return;
     fetchProjects().then(() => {
       const savedProject = localStorage.getItem('bldr_last_project');
       if (savedProject) setSelectedProjectId(savedProject);
     });
-  }, []);
+  }, [authState.authenticated]);
 
   useEffect(() => {
-    if (selectedProjectId) {
+    if (selectedProjectId && authState.authenticated) {
       localStorage.setItem('bldr_last_project', selectedProjectId);
-      // Fetch chat history
-      fetch(`/api/projects/${selectedProjectId}/chat`)
-        .then(res => res.json())
-        .then(data => setMessages(data));
+      apiFetch(`/api/projects/${selectedProjectId}/chat`)
+        .then(res => res.ok ? res.json() : [])
+        .then(data => setMessages(Array.isArray(data) ? data : []));
     }
-  }, [selectedProjectId]);
+  }, [selectedProjectId, authState.authenticated]);
 
   useEffect(() => {
-    if (selectedProjectId && messages.length > 0) {
-      // Save chat history (debounced would be better but let's start simple)
-      fetch(`/api/projects/${selectedProjectId}/chat`, {
+    if (selectedProjectId && authState.authenticated && messages.length > 0) {
+      apiFetch(`/api/projects/${selectedProjectId}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages })
       });
     }
-  }, [messages, selectedProjectId]);
+  }, [messages, selectedProjectId, authState.authenticated]);
 
   useEffect(() => {
-    if (selectedProjectId) {
+    if (selectedProjectId && authState.authenticated) {
+      const token = getAuthToken();
+      if (!token) return;
       if (!socket) {
-        socket = io();
+        socket = io({ auth: { token } });
       }
       socket.emit('join_project', selectedProjectId);
       socket.on('presence_update', (count) => setPresenceCount(count));
@@ -151,11 +217,11 @@ export default function App() {
         setTimeout(() => setLastSync(null), 3000);
       });
       return () => {
-        socket.off('presence_update');
-        socket.off('fs_event');
+        socket?.off('presence_update');
+        socket?.off('fs_event');
       };
     }
-  }, [selectedProjectId]);
+  }, [selectedProjectId, authState.authenticated]);
 
   useEffect(() => {
     if (terminalRef.current) {
@@ -164,21 +230,22 @@ export default function App() {
   }, [terminalOutput]);
 
   const fetchProjects = async () => {
-    const res = await fetch('/api/projects');
+    const res = await apiFetch('/api/projects');
+    if (!res.ok) return;
     const data = await res.json();
-    setProjects(data);
+    setProjects(Array.isArray(data) ? data : []);
   };
 
   const handleImport = async (url: string, name: string) => {
     setIsImporting(true);
     try {
-      const res = await fetch('/api/import/github', {
+      const res = await apiFetch('/api/import/github', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url, name })
       });
       const data = await res.json();
-      if (data.id) {
+      if (res.ok && data.id) {
         setSelectedProjectId(data.id);
         fetchProjects();
       }
@@ -190,27 +257,104 @@ export default function App() {
   const handleRunCommand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!command.trim() || !selectedProjectId) return;
-    const cmdToRun = command;
+    const cmdToRun = command.trim();
     setCommand('');
-    setTerminalOutput(prev => [...prev, `> ${cmdToRun}`]);
+    setTerminalOutput(prev => [...prev, `> ${cmdToRun} (awaiting approval...)`]);
     try {
-      const res = await fetch('/api/tools/run_shell', {
+      const reqRes = await apiFetch('/api/approvals/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: selectedProjectId, command: cmdToRun })
+        body: JSON.stringify({
+          projectId: selectedProjectId,
+          tool: 'run_shell',
+          args: { command: cmdToRun },
+          requestedBy: 'user',
+        }),
       });
-      const data = await res.json();
-      if (data.stdout) setTerminalOutput(prev => [...prev, data.stdout]);
-      if (data.stderr) setTerminalOutput(prev => [...prev, `ERROR: ${data.stderr}`]);
-    } catch (e) {
-      setTerminalOutput(prev => [...prev, 'System: Command failed to execute']);
+      const preview = await reqRes.json().catch(() => ({}));
+      if (!reqRes.ok || !preview.approvalId) {
+        setTerminalOutput(prev => [...prev, `BLOCKED: ${preview.error || 'Command denied by policy'}`]);
+        return;
+      }
+      setPendingTermApproval({ preview, command: cmdToRun });
+    } catch {
+      setTerminalOutput(prev => [...prev, 'System: Failed to create command approval request']);
     }
   };
+
+  const handleTerminalApproval = async (decision: 'approve' | 'reject') => {
+    if (!pendingTermApproval || !selectedProjectId || termApprovalBusy) return;
+    setTermApprovalBusy(true);
+    const { preview, command: cmdToRun } = pendingTermApproval;
+    try {
+      const decideRes = await apiFetch(`/api/approvals/${preview.approvalId}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+      if (!decideRes.ok) {
+        const err = await decideRes.json().catch(() => ({}));
+        setTerminalOutput(prev => [...prev, `ERROR: ${err.error || 'Decision failed'}`]);
+        return;
+      }
+      if (decision === 'reject') {
+        setTerminalOutput(prev => [...prev, `CANCELLED: ${cmdToRun}`]);
+        return;
+      }
+      const res = await apiFetch('/api/tools/run_shell', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: selectedProjectId,
+          command: cmdToRun,
+          approvalId: preview.approvalId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.stdout) setTerminalOutput(prev => [...prev, data.stdout]);
+      if (data.stderr) setTerminalOutput(prev => [...prev, `ERROR: ${data.stderr}`]);
+      if (data.error) setTerminalOutput(prev => [...prev, `ERROR: ${data.error}`]);
+    } catch {
+      setTerminalOutput(prev => [...prev, 'System: Command failed to execute']);
+    } finally {
+      setTermApprovalBusy(false);
+      setPendingTermApproval(null);
+    }
+  };
+
+  if (!authState.checked) {
+    return (
+      <div className="min-h-screen bg-mimo-bg flex items-center justify-center text-mimo-accent">
+        <Loader2 className="w-8 h-8 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!authState.authenticated) {
+    return (
+      <AuthGate
+        setupRequired={authState.setupRequired}
+        envOverride={authState.envOverride}
+        onAuthenticated={() => {
+          setAuthState((prev) => ({ ...prev, authenticated: true, setupRequired: false }));
+        }}
+      />
+    );
+  }
 
   if (!selectedProjectId) {
     return (
       <div className="min-h-screen bg-mimo-bg flex flex-col items-center p-6 text-mimo-text">
-        <header className="w-full max-w-md text-center mb-12 mt-12">
+        <div className="w-full max-w-md flex justify-end">
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-mimo-text-muted hover:text-mimo-accent transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+        <header className="w-full max-w-md text-center mb-12 mt-6">
           <div className="w-16 h-16 bg-mimo-bg border border-mimo-accent rounded-full flex items-center justify-center mx-auto mb-4 shadow-[0_0_20px_rgba(242,125,38,0.2)]">
             <div className="w-4 h-4 bg-mimo-accent rounded-full animate-pulse" />
           </div>
@@ -242,7 +386,14 @@ export default function App() {
               </div>
             </div>
           )}
-          <ImportPanel onImport={handleImport} isImporting={isImporting} />
+          <ImportPanel
+            onImport={handleImport}
+            isImporting={isImporting}
+            onProjectCreated={(newId) => {
+              fetchProjects();
+              setSelectedProjectId(newId);
+            }}
+          />
         </div>
       </div>
     );
@@ -276,8 +427,16 @@ export default function App() {
           <button 
             onClick={() => setIsInfoOpen(true)}
             className="p-2 hover:bg-white/5 rounded-lg transition-colors"
+            title="Info"
           >
             <Info className="w-5 h-5" />
+          </button>
+          <button
+            onClick={handleLogout}
+            className="p-2 hover:bg-white/5 rounded-lg transition-colors text-mimo-text-muted hover:text-mimo-accent"
+            title="Sign Out"
+          >
+            <LogOut className="w-4 h-4" />
           </button>
           <div className="px-2 py-0.5 bg-mimo-bg rounded border border-mimo-border text-[9px] font-mono flex items-center gap-2">
             <div className={`w-1 h-1 rounded-full animate-pulse ${
@@ -381,10 +540,7 @@ export default function App() {
                         className="bg-transparent border-none outline-none flex-1 text-mimo-text"
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
-                            const iframe = document.querySelector('iframe');
-                            if (iframe) {
-                              iframe.src = `/api/proxy/${selectedProjectId}/${(e.target as HTMLInputElement).value.replace(/^\//, '')}`;
-                            }
+                            setPreviewPath((e.target as HTMLInputElement).value.replace(/^\//, ''));
                           }
                         }}
                       />
@@ -399,9 +555,8 @@ export default function App() {
                     <button 
                       onClick={() => {
                         const input = document.getElementById('preview-path-input') as HTMLInputElement;
-                        const iframe = document.querySelector('iframe');
-                        if (iframe && input) {
-                          iframe.src = `/api/proxy/${selectedProjectId}/${input.value.replace(/^\//, '')}`;
+                        if (input) {
+                          setPreviewPath(input.value.replace(/^\//, ''));
                         }
                       }}
                       className="p-1.5 bg-mimo-accent/10 border border-mimo-accent/20 rounded-lg hover:bg-mimo-accent/20 transition-colors"
@@ -414,13 +569,19 @@ export default function App() {
                     ref={previewContainerRef}
                     className="flex-1 bg-white rounded border border-mimo-border overflow-hidden relative shadow-inner group"
                   >
-                    <iframe 
-                      src={`/api/proxy/${selectedProjectId}/`}
-                      className="w-full h-full border-none"
-                      title="Project Preview"
-                      id="preview-iframe"
-                      sandbox="allow-scripts allow-forms allow-same-origin"
-                    />
+                    {previewTicket ? (
+                      <iframe 
+                        src={`/api/proxy/${selectedProjectId}/${previewPath}?ticket=${encodeURIComponent(previewTicket)}`}
+                        className="w-full h-full border-none"
+                        title="Project Preview"
+                        id="preview-iframe"
+                        sandbox="allow-scripts allow-forms allow-same-origin"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-mimo-panel text-mimo-text-muted text-xs font-mono">
+                        Requesting scoped preview ticket...
+                      </div>
+                    )}
                     <div className="absolute top-2 right-2 flex gap-2">
                        <div className="px-2 py-0.5 bg-black/50 text-[8px] font-mono text-green-400 rounded backdrop-blur">
                          LIVE
@@ -494,13 +655,23 @@ export default function App() {
                              </div>
                            ))}
                          </div>
+                         {pendingTermApproval && (
+                           <div className="p-3 border-t border-mimo-border bg-mimo-panel max-h-64 overflow-y-auto">
+                             <ApprovalCard
+                               preview={pendingTermApproval.preview}
+                               isBusy={termApprovalBusy}
+                               onApprove={() => handleTerminalApproval('approve')}
+                               onReject={() => handleTerminalApproval('reject')}
+                             />
+                           </div>
+                         )}
                          <form onSubmit={handleRunCommand} className="p-3 bg-black/50 border-t border-mimo-border flex items-center gap-3">
                            <span className="text-mimo-accent font-bold">$</span>
                            <input 
                              type="text" 
                              value={command}
                              onChange={(e) => setCommand(e.target.value)}
-                             placeholder="npm run dev..."
+                             placeholder="npm run build (requires approval)..."
                              className="flex-1 bg-transparent border-none focus:outline-none text-[10px] font-mono text-white placeholder:text-white/20"
                            />
                          </form>

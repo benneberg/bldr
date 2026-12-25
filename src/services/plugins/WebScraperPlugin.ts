@@ -1,5 +1,6 @@
 import { Plugin, PluginArtifact, ToolContext } from '../../types/plugins.js';
 import { v4 as uuidv4 } from 'uuid';
+import { validateExternalUrl } from '../../server/security.js';
 
 export class WebScraperPlugin implements Plugin {
   id = 'tool.webscraper';
@@ -11,25 +12,36 @@ export class WebScraperPlugin implements Plugin {
     const { action, url } = input;
     const startTime = Date.now();
 
-    if (!url || typeof url !== 'string' || (!url.startsWith('http://') && !url.startsWith('https://'))) {
-      throw new Error('A valid HTTP/HTTPS URL is required for web scraping');
-    }
+    const parsedUrl = validateExternalUrl(url);
 
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'bldr-scraper-runtime/1.0',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+      let currentUrl = parsedUrl.toString();
+      let res: Response | null = null;
+      for (let hops = 0; hops < 4; hops++) {
+        res = await fetch(currentUrl, {
+          signal: controller.signal,
+          redirect: 'manual',
+          headers: {
+            'User-Agent': 'bldr-scraper-runtime/1.0',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          }
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('location');
+          if (!location) break;
+          const nextUrl = new URL(location, currentUrl).toString();
+          currentUrl = validateExternalUrl(nextUrl).toString();
+          continue;
         }
-      });
+        break;
+      }
       clearTimeout(timeoutId);
 
-      if (!res.ok) {
-        throw new Error(`HTTP fetch failed with status ${res.status}: ${res.statusText}`);
+      if (!res || !res.ok) {
+        throw new Error(`HTTP fetch failed with status ${res?.status ?? 'unknown'}: ${res?.statusText ?? 'no response'}`);
       }
 
       const html = await res.text();

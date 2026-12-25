@@ -1,18 +1,18 @@
 # Repository Status Audit: bldr
 
-**Auditor:** Automated Repository Assessment Engine  
-**Assessment Date:** 2026-09-01  
-**Target Repository:** `bldr` (`react-example@0.0.0` in `package.json`)  
-**Methodology:** Evidence-based code and configuration audit (Implemented vs. Documented vs. Unknown)
+**Auditor:** Evidence-Based Repository Assessment  
+**Assessment Date:** 2026-12-24  
+**Target Repository:** `bldr` (`bldr@1.0.0`, `"private": false` in `package.json`)  
+**Methodology:** Verified against current codebase, test results, lockfile state, and CI configuration
 
 ---
 
 ## Summary
 
-- **Status:** Functional Prototype / Alpha Proof-of-Concept (PoC)
-- **Working:** Partially (Core UI, CodeMirror editor, project management, SQLite event logging, and dry-run diff generation work; agent loop requires specific provider keys; multimodal generation and replay features are stubs)
-- **Portfolio Value:** **MEDIUM** (High visual craft, solid UI architecture, and cohesive concept; limited by absence of automated tests, stubbed multimodal/replay features, and raw shell execution security concerns)
-- **Production Readiness:** **LOW** (No authentication, open shell execution vectors, no rate-limiting, and 0 automated unit/integration test coverage)
+- **Status:** Hardened Alpha / Functional Local-First Developer Runtime
+- **Working:** Yes (Auth gate, server-enforced approvals with unified diffs, safe allowlisted command runner, CodeMirror editing, Git status/commit/push, replay engine, plugin runtime, and 40/40 automated tests pass; live multimodal generation requires `GEMINI_API_KEY` and otherwise explicitly flags fallback mode)
+- **Portfolio Value:** **HIGH** (Cohesive full-stack architecture, real security engineering with server-enforced single-use diff approvals, clean React 19 UI, and passing automated security/unit test suite)
+- **Production Readiness:** **MEDIUM** (Core auth, approval, command-execution, path, URL, and CI gaps are fixed; upstream dependency advisories, single-admin model, and reverse-proxy TLS remain before multi-user public hosting)
 
 ---
 
@@ -20,43 +20,38 @@
 
 | Area | Status | Evidence |
 | :--- | :--- | :--- |
-| **Visibility** | **UNKNOWN** | `package.json` specifies `"private": true`. `README.md` and `.github/workflows/ci.yml` reference public GitHub URL `benneberg/bldr`, but remote repository visibility cannot be directly confirmed from local filesystem. |
-| **Implementation** | **Built (Core) / Designed (Advanced)** | Full-stack application implemented with Express 4.22 backend, React 19 / Vite 6 frontend, SQLite (`better-sqlite3`), and CodeMirror 6. Advanced items (full replay engine, live multimodal generation) remain UI stubs or mock adapters (`src/services/MiMoAdapter.ts`). |
-| **Functionality** | **Partially Working** | TypeScript compilation (`tsc --noEmit`) and Vite bundle build (`vite build`) succeed with 0 errors. App renders 7 functional panels. `/api/ai` proxy works when `MIMO_API_KEY` or `OPENAI_API_KEY` is provided; fails with 500 if missing. Multimodal outputs use static placeholder URLs (`picsum.photos`). |
-| **README** | **Accurate** | Canonical `README.md` accurately describes current prerequisites, available npm scripts, environment variables, SQLite persistence, and API routes without false feature claims. |
-| **Architecture** | **Accurate** | `ARCHITECTURE.md` accurately maps data flow, SQLite WAL schema (8 tables), Vite-Express middleware architecture, and `WorkspaceMutationService` invariants. |
-| **Tags** | **UNKNOWN** | No `.git` metadata directory exists in the environment to inspect git tags or release versions. |
-| **Tests / CI** | **Inadequate / Passing via Fallback** | CI workflow (`.github/workflows/ci.yml`) executes `npm test --if-present`. `package.json` contains no `test` script and 0 test files (`*.test.ts` / `*.spec.ts`) exist. `npm run lint` and `npm run build` pass. |
-| **Security** | **Critical Concerns** | All API routes (`/api/*`) are unauthenticated. Direct shell execution via `child_process.exec` in `/api/tools/run_shell`, `/api/git/commit`, and `/api/git/push` exposes command injection risks. Server must only be run in sandboxed environments. |
-| **Demo** | **Available (Development / Preview)** | Live deployment accessible via cloud preview instances (`ais-dev-*.run.app` / `ais-pre-*.run.app`). |
-| **Installable / Published** | **Source Install Only** | Marked `"private": true` in `package.json`. Not published to npm. Installable directly from source via `git clone && npm install`. |
-| **Portfolio** | **Viable with Caveats** | Demonstrates strong frontend engineering (React 19, Tailwind, Motion, D3 graphs, CodeMirror) and full-stack systems design. Must be presented honestly as an architectural prototype rather than a production-ready product. |
+| **Visibility** | **UNKNOWN** | `package.json` sets `"private": false`. `README.md` references `github.com/benneberg/bldr`, but remote visibility cannot be confirmed without network access. |
+| **Implementation** | **Built** | Full-stack Express 4.22 + React 19 + Vite 6 + SQLite WAL (`better-sqlite3`) + CodeMirror 6 + D3 app with `src/server/security.ts`, `AuthGate`, `DiffViewer`/`ApprovalCard`, `WorkspaceMutationService`, `TelemetryService`, replay engine, and 3 plugins (`GitHub`, `Firebase`, `WebScraper`). |
+| **Functionality** | **Working** | `npm run lint`, `npm test` (6 files, 40 tests), and `npm run build` all pass cleanly. `/api/ai/gemini` proxies Gemini server-side. `MiMoAdapter` tags fallback outputs explicitly with `fallback: true` and UI badge. |
+| **README** | **Accurate** | `README.md` matches current auth, approvals, Node >=22.12 requirement, scripts, API routes, CI workflow, and badges (no broken license link). |
+| **Architecture** | **Accurate** | `ARCHITECTURE.md` matches current 12-table SQLite WAL schema, approval/hash-drift lifecycle, Socket.io auth, and security helpers. |
+| **Tags** | **UNKNOWN** | No `.git` metadata directory present in this workspace snapshot. |
+| **Tests / CI** | **Passing / Fixed** | Fixed `.github/workflows/ci.yml`: removed incompatible Node `20.x` (required `>=22.12.0` for `vitest@5`), synchronized `package-lock.json` (`npm ci --dry-run` passes), switched to `npm ci`, and removed `--if-present` masks. 40/40 tests pass across 6 Vitest files (`security`, `WorkspaceMutationService`, `Plugins`, `ReplayEngine`, `PluginRuntime`, `TelemetryService`). |
+| **Security** | **Hardened (with Known Upstream Advisories)** | Bearer auth protects all `/api/*`, Git routes, `/artifacts`, and Socket.io; single-use, hash-drift-checked server approvals gate mutations and `run_shell`; `execFile` (`shell: false`) replaces shell interpolation; path/symlink/Zip Slip/URL/origin/script defenses tested. `npm audit --omit=dev` reports 23 upstream dependency advisories (2 low, 5 moderate, 14 high, 2 critical). |
+| **Demo** | **Available (Preview Environment)** | Runs on `0.0.0.0:3000` with authenticated preview tickets and iframe-safe UI (zero `alert`/`prompt`/`confirm`). |
+| **Installable / Published** | **Source Install Only** | Installable via `git clone && npm ci`. Not published to npm. |
+| **Portfolio** | **Strong** | Demonstrates disciplined full-stack systems engineering, authentic security hardening, real diff-based change governance, and honest disclosure of remaining dependency/hosting requirements. |
 
 ---
 
-## Risks
+## Remaining Risks
 
-1. **Remote Command Injection (CWE-78)**: Multiple endpoints (`server.ts` lines 654, 708, 725 and `cccService.ts` line 110) use unescaped string interpolation with `child_process.exec`, allowing arbitrary command execution if exposed to untrusted input.
-2. **Zero Authentication & Access Control (CWE-306)**: Every API endpoint (including file writes, deletions, and project teardowns) is completely unauthenticated and accessible to any client reaching port 3000.
-3. **Absence of Test Suite**: Zero automated unit or integration tests exist in the codebase. CI passes solely because `npm test --if-present` exits cleanly when no test script is defined.
-4. **Mocked Multimodal Pipeline**: `MiMoAdapter.ts` returns hardcoded external assets (Lorem Picsum images and static video links). If shown as a live AI generator, this could be perceived as deceptive unless explicitly framed as a placeholder adapter.
-5. **Partial Mutation Authority Bypass**: `server.ts` retains direct `fs.promises` operations in select endpoints (`/api/tools/write_file`, `/api/tools/delete_file`, `/api/projects/:projectId/upload`, `/api/import/zip`), bypassing the `fs_mutations` journal.
+1. **Upstream Dependency Advisories**: `npm audit --omit=dev` reports 23 advisories (2 low, 5 moderate, 14 high, 2 critical), notably `adm-zip`, `vite`, `proxy-addr`, `axios`, `body-parser`, `compression`, `engine.io`, `follow-redirects`, `form-data`, `socket.io-parser`, and `ws`.
+2. **Single-Admin Model**: Authentication protects a single admin identity (no multi-user RBAC or audit attribution per human user).
+3. **External Hosting Controls**: TLS termination, container non-root sandboxing, and setting `BLDR_ADMIN_PASSWORD` must be configured by the deployer before exposing port `3000`.
+4. **Live Multimodal Keys**: Image/video synthesis requires server-side `GEMINI_API_KEY`; without it, `MiMoAdapter` operates in explicitly labeled fallback mode.
 
 ---
 
-## Recommended Fixes
+## Recommended Next Improvements
 
-1. **Implement Automated Test Suite (Impact: High)**:
-   Install Vitest (`npm install -D vitest`) and implement unit tests for `WorkspaceMutationService` (diff generation, atomic writes, deletion bounds), `TelemetryService`, and core API routes. Add `"test": "vitest run"` to `package.json`.
-2. **Sanitize and Parameterize Command Execution (Impact: High)**:
-   Replace all `child_process.exec` string concatenations with array-based `child_process.execFile` or `spawn` in `server.ts` and `cccService.ts`, and restrict `/api/tools/run_shell` behind strict sandboxing or configuration flags.
-3. **Route All Filesystem I/O Through `WorkspaceMutationService` (Impact: Medium)**:
-   Refactor remaining direct `fs.promises` calls in `server.ts` to delegate exclusively to `WorkspaceMutationService` to ensure 100% audit journal coverage.
-4. **Connect Real Multimodal AI Model or Explicitly Label Stubs (Impact: Medium)**:
-   Replace mock URLs in `MiMoAdapter.ts` with real model generation endpoints (e.g. Gemini Imagen / Vision via `@google/genai`) or display clear "Mock Provider" badges in the UI.
+1. **Dependency Upgrades**: Remediate `adm-zip`, `vite`, `axios`, `ws`, and `socket.io-parser` advisories via targeted upgrades and re-run `npm test` + `npm run build`.
+2. **HTTP Integration Tests**: Add supertest-based endpoint tests exercising live `401` rejections, first-run claim lock, approval consumption/drift rejection, and Socket.io auth handshakes end-to-end.
+3. **Multi-User RBAC (if shared hosting is planned)**: Extend `auth_config` and `sessions` with user identities and per-user approval audit trails.
+4. **Add a LICENSE File**: Commit an explicit `LICENSE` file if open-source redistribution is intended.
 
 ---
 
 ## Final Verdict
 
-**bldr** is an impressive architectural prototype demonstrating advanced full-stack proficiency, sophisticated UI design (CodeMirror integration, D3 graphs, real-time telemetry, and diff viewers), and thoughtful local-first systems thinking. However, it should **only be shown to a recruiter as an experimental / architectural prototype**, with transparent disclosure of its mock components and prototype security model. Presenting it as a "production-ready IDE" without automated tests or authentication would invite valid technical scrutiny from senior engineering interviewers.
+**bldr** is now well-positioned to showcase in a technical portfolio as a serious local-first AI developer environment. Previously critical gaps—unauthenticated Git/shell endpoints, bypassable browser-only approvals, missing real diffs, absent tests, and failing Node 20/lockfile CI—have been resolved and verified with 40 passing tests. Before public multi-user production deployment, address the upstream `npm audit` dependency advisories, configure `BLDR_ADMIN_PASSWORD` and TLS at the ingress proxy, and consider adding HTTP-level integration tests.

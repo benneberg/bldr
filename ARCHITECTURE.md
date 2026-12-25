@@ -1,59 +1,61 @@
 # bldr Architecture & System Design
 
-This document is the authoritative architectural specification for **bldr**. It describes the system components, data flow, persistence layer, mutation authority, and operational invariants of the current implementation.
+This document is the authoritative architectural specification for **bldr**. It describes the system components, data flow, authentication & approval layer, persistence schema, mutation authority, and operational invariants of the current implementation.
 
 ---
 
 ## 1. Architectural Philosophy
 
-bldr is a **local-first, filesystem-authoritative AI development environment and runtime**.
+bldr is a **local-first, filesystem-authoritative AI development environment and runtime** with enforced access control and explicit server-side change governance.
 
-The core operational principle is:
 > **The filesystem is the single source of truth (SSOT).**
 > Databases, caches, watchers, and memory representations are derivative, observational, or transport layers.
-
-Code state is always stored directly on disk in standard directory trees. If a conflict occurs between the database cache and the filesystem, the filesystem state wins.
 
 ---
 
 ## 2. System Topology
 
 ```
-+-------------------------------------------------------------------+
-|                        Client Layer (Browser)                     |
-|  React 19 + TypeScript + Vite + Tailwind CSS + Framer Motion      |
-|  [ChatPanel] [FilesPanel / CodeMirror] [ToolInspector] [Preview]  |
-+---------------------------------+---------------------------------+
-                                  | HTTP REST / WebSocket (Socket.io)
-                                  v
-+-------------------------------------------------------------------+
-|                        Server Runtime Layer                       |
-|  Node.js (ESM) + Express 4.22.1 (:3000)                           |
-|                                                                   |
-|  +---------------------------+   +------------------------------+ |
-|  |       AI Model Proxy      |   |   WorkspaceMutationService   | |
-|  |  (MiMo, OpenAI, Gemini)   |   |   (Exclusive Disk Mutator)   | |
-|  +---------------------------+   +------------------------------+ |
-|                                                                   |
-|  +---------------------------+   +------------------------------+ |
-|  |     TelemetryService      |   |        PluginRuntime         | |
-|  |  (Causal Event Tracking)  |   |   (Tool Dispatch & Stubs)    | |
-|  +---------------------------+   +------------------------------+ |
-|                                                                   |
-|  +---------------------------+   +------------------------------+ |
-|  |    Code Context Compiler  |   |        Chokidar Watcher      | |
-|  |   (CCC Service / Sidecar) |   |      (Passive FS Observer)   | |
-|  +---------------------------+   +------------------------------+ |
-+------------------+-------------------------------+----------------+
-                   |                               |
-                   v                               v
-+----------------------------------+   +----------------------------+
-|        Filesystem (SSOT)         |   |    SQLite Database (WAL)   |
-|  - workspace/ (User Projects)    |   |  - mimo.db                 |
-|  - uploads/   (Temporary Staging)|   |  - Audit Journal & Events  |
-|  - artifacts/ (Generated Assets) |   |  - Tool Traces & Projects  |
-|  - .llm-context/ (CCC Artifacts) |   |  - File Metadata Cache     |
-+----------------------------------+   +----------------------------+
++-----------------------------------------------------------------------+
+|                         Client Layer (Browser)                        |
+|  React 19 + TypeScript + Vite 6 + Tailwind CSS + Motion               |
+|  [AuthGate] [ChatPanel + ApprovalCard] [FilesPanel / CodeMirror]      |
+|  [ToolInspector] [ArchitecturePanel] [DebuggerPanel] [Preview Iframe] |
++-----------------------------------+-----------------------------------+
+                                    | Bearer Auth REST / Authenticated Socket.io
+                                    v
++-----------------------------------------------------------------------+
+|                         Server Runtime Layer                          |
+|  Node.js >= 22.12 (ESM) + Express 4.22.1 (:3000)                      |
+|                                                                       |
+|  +-----------------------------+   +-------------------------------+  |
+|  |   Security & Auth Module    |   |   WorkspaceMutationService    |  |
+|  |  (src/server/security.ts)   |   |  (Exclusive Disk Mutator +    |  |
+|  |  Sessions, Approvals, Diffs |   |   Unified Diff Preview Queue) |  |
+|  +-----------------------------+   +-------------------------------+  |
+|                                                                       |
+|  +-----------------------------+   +-------------------------------+  |
+|  |   AI Model Proxies          |   |   PluginRuntime & Adapters    |  |
+|  |  (/api/ai, /api/ai/gemini)  |   |  (GitHub, Firebase, Scraper,  |  |
+|  |  MiMo, OpenAI, Gemini       |   |   MiMoAdapter w/ Fallback)    |  |
+|  +-----------------------------+   +-------------------------------+  |
+|                                                                       |
+|  +-----------------------------+   +-------------------------------+  |
+|  |   Telemetry & Replay Engine |   |   Chokidar Watcher            |  |
+|  |  (Causal Event Tracking)    |   |  (Passive FS Observer)        |  |
+|  +-----------------------------+   +-------------------------------+  |
++--------------------+---------------------------------+----------------+
+                     |                                 |
+                     v                                 v
++------------------------------------+   +------------------------------+
+|         Filesystem (SSOT)          |   |     SQLite Database (WAL)    |
+|  - workspace/ (User Projects)      |   |  - mimo.db                   |
+|  - uploads/   (Temporary Staging)  |   |  - auth_config, sessions     |
+|  - artifacts/ (Auth-gated Assets)  |   |  - preview_tickets           |
+|  - .llm-context/ (CCC Artifacts)   |   |  - pending_approvals         |
++------------------------------------+   |  - projects, files, events   |
+                                         |  - fs_mutations, tool_traces |
+                                         +------------------------------+
 ```
 
 ---
@@ -61,141 +63,109 @@ Code state is always stored directly on disk in standard directory trees. If a c
 ## 3. Core Subsystems & Responsibilities
 
 ### 3.1 Frontend Client (`/src`)
-- **App Shell (`src/App.tsx`)**: Responsive, 7-tab interface managing active workspace selection, socket event listeners, and global panel state (`chat`, `files`, `preview`, `arch`, `debug`, `inspector`, `artifacts`).
-- **Chat Panel (`src/components/chat/ChatPanel.tsx`)**: Primary conversational interface. Formulates user prompts, defines AI tool JSON schemas, handles streaming token output, and renders interactive dry-run diff approval dialogs.
-- **Files Panel (`src/components/panels/FilesPanel.tsx`)**: File explorer tree with CodeMirror 6 code editing, search filtering, and manual Git commit/push triggers.
-- **Tool Inspector (`src/components/ToolInspector.tsx`)**: Real-time observability dashboard displaying chronological tool invocations, inputs, outputs, and diff visualizers.
-- **Preview Sandbox**: Iframe proxying `/preview/:projectId/index.html` with syntax-highlighted code rendering.
-- **Architecture Panel (`src/components/arch/ArchitecturePanel.tsx`)**: D3 force-directed dependency graph visualizing workspace imports.
+- **API Client (`src/lib/api.ts`)**: Manages the Bearer session token strictly in JS memory (never `localStorage` or `sessionStorage`), injects `Authorization` headers, and notifies `App` on `401` responses.
+- **Auth Gate (`src/components/AuthGate.tsx`)**: Handles first-run admin password claim (`POST /api/auth/setup`) and standard sign-in (`POST /api/auth/login`).
+- **Diff & Approval UI (`src/components/DiffViewer.tsx`)**: Renders standard unified diffs (`@@` hunks, `+`/`-` highlights, line counts) and `ApprovalCard` previews including file hash locks and exact parsed `run_shell` executable + argument arrays.
+- **App Shell (`src/App.tsx`)**: 7-tab interface (`chat`, `files`, `preview`, `arch`, `debug`, `inspector`, `artifacts`), authenticated Socket.io connection, short-lived preview ticket fetching, safe health check, and terminal command approval flow.
+- **Chat Panel (`src/components/chat/ChatPanel.tsx`)**: Routes Gemini calls through `/api/ai/gemini` (zero browser-side keys). Always routes mutating tools (`write_file`, `replace_in_file`, `delete_file`, `rename_file`, `generate_pkml`, `run_shell`) through server-side approval requests before execution.
+- **Files Panel (`src/components/panels/FilesPanel.tsx`)**: CodeMirror 6 editor saving direct edits via `PUT /api/files/:projectId/content`, plus inline status banners, reset-sync confirmation, Commit modal, and Git Push modal.
+- **Tool Inspector (`src/components/ToolInspector.tsx`)**: Displays chronological tool traces, causal chains, and hash-verified replay actions.
+- **Plugin Output Panel (`src/components/PluginOutputPanel.tsx`)**: Displays generated artifacts with an explicit amber `Fallback` badge whenever `metadata.fallback` is true.
 
-### 3.2 Backend Server (`/server.ts`)
-- **Lifecycle & Routing**: Configured Express server running on port `3000` (`0.0.0.0`), serving Vite middleware in development and static `dist/` assets in production.
-- **Socket.io Transport**: Bi-directional event channel broadcasting file updates, terminal logs, and debug events to connected clients.
-- **Tool Execution Gateway**: HTTP endpoints (`/api/tools/*`) routing agent tool calls to backend services.
+### 3.2 Security & Validation Module (`src/server/security.ts`)
+Pure, unit-tested helpers enforced by `server.ts`, `WorkspaceMutationService.ts`, and plugins:
+- **Passwords & Tokens**: `scryptSync` password hashing with random salt + `timingSafeEqual` verification, timing-safe env override comparison, SHA-256 hashed session tokens.
+- **Approval Fingerprinting**: Canonical SHA-256 fingerprints over project, tool, path, content, find/replace, and command fields.
+- **Path & Symlink Confinement**: `validateProjectId`, `resolveProjectDir`, and `resolveSafePath` enforcing `path.sep` boundaries and `fs.realpathSync` symlink escape checks.
+- **Unified Diff Engine**: LCS-based `createUnifiedDiff` with hunk headers, added/removed stats, and truncation guard (400 lines max).
+- **External URL Validation**: `validateExternalUrl` rejecting non-HTTP(S) schemes, embedded credentials, localhost/local/internal/metadata hosts, private/loopback/link-local/CGNAT/NAT64 IPs (including hex-normalized IPv4-mapped IPv6), and enforcing optional host allowlists.
+- **Git Argument Validation**: `validateGitArg` rejecting leading hyphens, traversal sequences, and disallowed characters.
+- **No-Shell Command Parser**: `parseSafeShellCommand` tokenizing commands without spawning a shell, rejecting chaining/redirection/substitution operators (`[;&|\`$<>()\n\r\0]`), allowlisting safe binaries/subcommands, blocking eval/mutating flags, and blocking `..`/`~` arguments.
+- **Output & Origin Safety**: `safeJsonForScript` for inline preview scripts, `isAllowedOrigin` for CORS/Socket.io (no wildcard `*`), and `createRateLimiter` sliding-window throttling.
 
-### 3.3 Workspace Mutation Service (`src/services/WorkspaceMutationService.ts`)
-The central authority for all filesystem write operations.
-- **Dry-Run Preview (`preview`)**: Generates unified diffs using `jsdiff` without writing to disk.
-- **Atomic Writes (`apply`)**: Writes file contents atomically, ensuring parent directories exist.
-- **Integrity Verification**: Computes SHA-256 hashes (`hashBefore`, `hashAfter`) for every modified file.
-- **Audit Logging**: Persists each mutation record directly into the SQLite `fs_mutations` table.
-- **Git Synchronization**: Stages applied changes immediately via `git.add()` to prepare session commits.
-- **Deletions (`deleteFile`, `deleteDirectory`)**: Validates paths within workspace roots and logs deletion metadata.
+### 3.3 Backend Server (`server.ts`)
+- Binds to `0.0.0.0:3000`, mounts baseline headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`; no `X-Frame-Options` so embedded previews work).
+- Enforces `requireAuth` across `/artifacts` and all `/api/*` endpoints except `/api/auth/*`, ticket-validated `/api/proxy/*`, and ticket-validated `/api/debug/report_error`.
+- Authenticates Socket.io handshakes via Bearer token and validates request `Origin` via `isAllowedOrigin`.
+- Runs `execFileAsync` with `shell: false` for all Git commands, health checks (`npm run lint`), and approved `run_shell` commands.
+- Redacts query strings in request logs and enforces JSON (`5mb`) and multer (`25MB`, 50 files) payload caps.
 
-### 3.4 Telemetry & Event Journal (`src/services/TelemetryService.ts`)
-- **Causal Graph**: Assigns `causationId` and `correlationId` to every operational event.
-- **Taxonomy**: Categorizes events into `DOMAIN_EVENT` (state-modifying), `TRANSPORT_EVENT` (connectivity), `AUDIT_EVENT` (journal), and `METRIC_EVENT` (latencies).
-- **SQLite Persistence**: Appends events synchronously to the `debug_events` table in SQLite.
+### 3.4 Workspace Mutation Service (`src/services/WorkspaceMutationService.ts`)
+The single write authority for workspace file mutations:
+- **Serialized Queue**: Per-project promise chain (`mutationQueues`) that recovers cleanly from rejected tasks and removes settled entries.
+- **Preview (`previewMutation`)**: Computes `hashBefore` and returns a unified diff without writing to disk.
+- **Atomic Execution (`executeMutation`)**: Validates paths via `resolveSafePath`, writes/deletes/renames files, computes SHA-256 hashes, writes SQLite `fs_mutations` & `files` records, emits telemetry/Socket.io events, and stages via `git add .` only when `.git` exists.
+- **Import Integration**: Both `/api/import/zip` and `/api/projects/:projectId/upload` route file writes through `WorkspaceMutationService`.
 
-### 3.5 Sync Engine (Chokidar Watcher)
-- **Passive Observer Mode**: Monitors `./workspace` for external filesystem modifications (e.g. manual edits, Git checkouts).
-- **Debounced Updates**: Employs a stability threshold debounce window to batch burst events and prevent high-frequency write churn.
-- **Drift Logging**: Changes detected by the watcher that do not correlate with an active `WorkspaceMutationService` transaction are recorded as external observations.
+### 3.5 Telemetry, Replay & CCC
+- **`TelemetryService`**: Assigns `causationId` and `correlationId` to events persisted in `debug_events`.
+- **Replay Engine**: `/api/debug/replay` verifies disk hashes against SQLite `fs_mutations`, and `/api/debug/events/:projectId/causal/:causationId` walks causal chains.
+- **`CCCService`**: Sequential context extraction to `.llm-context/` locally or via `CCC_RUNTIME_URL`.
+- **Chokidar Watcher**: Strictly passive observer recording external changes without triggering writes.
 
-### 3.6 Context Engine (Code Context Compiler / `src/services/cccService.ts`)
-- Generates tiered repository context stored in `/.llm-context/`:
-  - **Tier 1 (Local)**: File-level symbol definitions and routes.
-  - **Tier 2 (Architectural)**: Conventions, environment shapes, and dependency boundaries.
-  - **Tier 3 (Structural)**: Full workspace trees and component manifests.
-- **Execution Model**: Supports dual-mode execution:
-  - Local CLI execution via `ccc` commands.
-  - Remote HTTP sidecar execution when `CCC_RUNTIME_URL` is configured.
-- **Sequential Queue**: Enforces a FIFO queue to prevent concurrent context compilation operations from racing.
-
-### 3.7 Plugin & Multimodal Layer (`src/services/PluginRuntime.ts`, `MiMoAdapter.ts`)
-- Registers and dispatches extensible tool plugins (e.g. `FilesystemPlugin`).
-- `MiMoAdapter`: Provides generation stubs for image, video, and audio synthesis, returning typed `PluginArtifact` records persisted in SQLite.
+### 3.6 Plugin Runtime & Multimodal Adapter
+- **`PluginRuntime`**: Registers `GitHubPlugin`, `FirebasePlugin`, and `WebScraperPlugin`, persisting outputs as `artifacts`.
+- **`MiMoAdapter`**: Calls Gemini via `@google/genai` when configured; otherwise returns clearly flagged fallback metadata (`providerMode: 'fallback'`, `fallback: true`, `fallbackReason`).
 
 ---
 
-## 4. Data Flow & Execution Lifecycle
-
-### 4.1 AI-Driven Mutation Lifecycle
+## 4. Approval & Mutation Lifecycle
 
 ```
-[User Prompt in ChatPanel]
-           │
-           ▼
-[POST /api/ai] ───► [AI Model Proxy: MiMo / OpenAI]
-           │
-           ▼
-[AI Emits Tool Call: e.g. write_file / replace_in_file]
-           │
-           ▼
-[Dry-Run Preview Generated via WorkspaceMutationService.preview()]
-           │
-           ▼
-[Unified Diff Rendered in ChatPanel UI]
-           │
-     User Approves?
-     ├── NO  ──► Operation Cancelled (Event logged as REJECTED)
-     └── YES ──►
-           │
-           ▼
-[POST /api/tools/write_file]
-           │
-           ▼
-[WorkspaceMutationService.apply()]
-  ├─ Read existing content & calculate hashBefore
-  ├─ Write new content to disk
-  ├─ Calculate hashAfter
-  ├─ Insert record into SQLite fs_mutations
-  ├─ Stage change via git.add()
-  └─ Return MutationResult
-           │
-           ▼
-[TelemetryService.logDomainEvent()] ──► SQLite debug_events
-           │
-           ▼
-[Socket.io Broadcast: 'file:changed'] ──► Client Updates FilesPanel & Preview
+[AI Tool Call or Terminal Input]
+              │
+              ▼
+[POST /api/approvals/request]
+  ├─ Validates project & safe path (or parseSafeShellCommand)
+  ├─ Computes unified diff vs. disk & hash_before
+  ├─ Computes canonical SHA-256 fingerprint
+  └─ Persists pending row in SQLite pending_approvals
+              │
+              ▼
+[ApprovalCard renders real unified diff / parsed command & hash lock]
+              │
+       User Decision?
+       ├── REJECT ──► POST /api/approvals/:id/decide { decision: 'reject' }
+       └── APPROVE ─► POST /api/approvals/:id/decide { decision: 'approve' }
+              │
+              ▼
+[POST /api/tools/<mutating_tool> with { approvalId }]
+  ├─ Atomic consumeApprovedAction():
+  │    checks status, expiry, projectId, tool, fingerprint, and hash_before drift
+  ├─ Marks approval row consumed (single-use)
+  ├─ Runs WorkspaceMutationService.executeMutation() OR execFile(bin, args, { shell: false })
+  └─ Logs TelemetryService event & broadcasts via Socket.io
 ```
 
 ---
 
-## 5. Persistence & Database Schema
-
-All database state is stored in a single SQLite database file (`mimo.db`), initialized with Write-Ahead Logging (`WAL`) mode for high-concurrency read operations.
-
-### Tables & Schemas
+## 5. Persistence Schema (`mimo.db`, WAL Mode)
 
 | Table | Purpose | Key Columns |
 | :--- | :--- | :--- |
+| `auth_config` | One-time claimed admin password hash | `id`, `password_hash`, `created_at` |
+| `sessions` | Hashed active Bearer session tokens | `token_hash`, `created_at`, `expires_at` |
+| `preview_tickets` | Short-lived project-scoped preview tokens | `ticket_hash`, `project_id`, `expires_at` |
+| `pending_approvals` | Single-use server-enforced approvals | `id`, `project_id`, `tool`, `fingerprint`, `hash_before`, `preview`, `status`, `expires_at` |
 | `projects` | Workspace container registry | `id`, `name`, `created_at`, `settings` |
 | `repositories` | Linked Git repositories | `id`, `project_id`, `url`, `branch`, `status` |
-| `files` | File index and hash cache | `id`, `project_id`, `path`, `content`, `size`, `hash`, `updated_at` |
+| `files` | File index and hash cache | `id`, `project_id`, `path`, `size`, `hash`, `modified_at` |
 | `conversations` | Chat message history | `project_id`, `messages`, `updated_at` |
-| `debug_events` | Causal event journal | `id`, `causation_id`, `correlation_id`, `project_id`, `type`, `payload`, `replayable`, `timestamp` |
-| `artifacts` | Multimodal artifacts | `id`, `session_id`, `type`, `source`, `data`, `metadata`, `created_at` |
+| `debug_events` | Causal event journal | `id`, `causation_id`, `correlation_id`, `project_id`, `type`, `payload`, `timestamp` |
+| `artifacts` | Plugin & multimodal artifacts | `id`, `session_id`, `type`, `source`, `data`, `metadata`, `created_at` |
 | `tool_traces` | Agent tool execution log | `id`, `session_id`, `type`, `input`, `output`, `timestamp` |
-| `fs_mutations` | Filesystem mutation log | `id`, `project_id`, `type`, `path`, `content_before`, `content_after`, `status`, `timestamp` |
+| `fs_mutations` | Filesystem mutation journal | `id`, `project_id`, `type`, `path`, `content_before`, `content_after`, `status`, `timestamp` |
 
 ---
 
-## 6. Deployment & Infrastructure Topology
+## 6. Architectural Invariants
 
-### 6.1 Single-Service Container (Default)
-In standard deployments (Docker / Railway single service):
-- Express serves both API endpoints and the compiled Vite static assets from `dist/`.
-- The Node.js process manages local SQLite operations and workspace disk storage.
-- When deploying to Railway, mount a persistent volume at `/app/data` and configure `DATA_DIR=/app/data`.
-
-### 6.2 Dual-Service Topology (Optional CCC Sidecar)
-For advanced analysis workloads, bldr supports splitting compute between two services:
-1. **Service A (`bldr`)**: Node.js runtime executing the UI, AI proxy, mutation authority, and Git sessions.
-2. **Service B (`ccc-runtime`)**: Python FastAPI sidecar executing AST parsing, symbol extraction, and dependency graph generation.
-- **Communication**: Strict HTTP-only communication via `CCC_RUNTIME_URL` (e.g. `http://ccc-runtime.railway.internal:8000`).
-- **Shared Volume**: Both services mount the same shared disk volume at `/app/data` to share workspace sources and `/.llm-context/` artifacts without network file transfer.
-
----
-
-## 7. Architectural Invariants
-
-The following invariants must be maintained by any code modifications:
-
-1. **Filesystem Primacy**: File content on disk is always authoritative. The database index is derivative and must never overwrite disk content without explicit user instruction.
-2. **Centralized Mutation Authority**: All programmatically introduced disk mutations (creations, edits, deletions) must pass through `WorkspaceMutationService`. Direct, unmediated `fs.promises` calls in route handlers violate audit integrity.
-3. **Passive Watcher Isolation**: The filesystem watcher (`chokidar`) must remain strictly observational. It must never initiate write mutations, preventing infinite event loops.
-4. **Context Update Sequencing**: CCC context compilation must occur *after* filesystem mutations have flushed to disk. Context artifacts must never precede the physical code change.
-5. **Deterministic Event Sequencing**: Every event emitted to `debug_events` must carry a monotonically increasing timestamp and propagate `correlationId` and `causationId`.
-6. **Path Traversal Containment**: All file operations must be resolved against `WORKSPACE_ROOT` and verified to remain strictly within project container boundaries.
-7. **Fixed Ingress Port**: The HTTP server must bind to `0.0.0.0` on port `3000` to satisfy container ingress routing requirements.
+1. **Filesystem Primacy**: File content on disk is authoritative; database indexes are derivative.
+2. **Centralized Mutation Authority**: Programmatic workspace mutations route through `WorkspaceMutationService` so SHA-256 hashes and `fs_mutations` entries remain complete.
+3. **Authentication Everywhere**: Every workspace API, Git route, artifact download, preview route, and Socket.io connection requires a valid session token (or scoped preview ticket).
+4. **Enforced Single-Use Approvals**: Mutating tool routes and `run_shell` refuse execution without a matching, unexpired, unconsumed approval record whose `hash_before` matches disk state.
+5. **No Shell Interpolation**: Command execution uses parameterized `execFile` with `shell: false` and strict binary/argument validation.
+6. **Path & Symlink Containment**: All workspace paths pass `resolveSafePath` (`path.sep` boundary + `realpathSync` checks).
+7. **Passive Watcher Isolation**: `chokidar` never initiates disk writes.
+8. **Server-Side AI Keys**: Model provider secrets (`GEMINI_API_KEY`, `MIMO_API_KEY`, `OPENAI_API_KEY`) never enter browser bundles.
+9. **Fixed Ingress Port**: Express binds to `0.0.0.0:3000`.

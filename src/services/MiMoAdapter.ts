@@ -57,6 +57,8 @@ export class MiMoAdapter {
             metadata: {
               prompt,
               model: "imagen-3.0-generate-002",
+              providerMode: "live",
+              fallback: false,
               executionTimeMs: Date.now() - startTime
             },
             createdAt: Date.now()
@@ -77,6 +79,9 @@ export class MiMoAdapter {
       metadata: {
         prompt,
         model: "placeholder-adapter",
+        providerMode: "fallback",
+        fallback: true,
+        fallbackReason: this.genAI ? "Live image generation unavailable" : "GEMINI_API_KEY not configured",
         executionTimeMs: Date.now() - startTime
       },
       createdAt: Date.now()
@@ -108,16 +113,20 @@ export class MiMoAdapter {
   }
 
   async generateVideo(prompt: string): Promise<PluginArtifact> {
+    const startTime = Date.now();
     console.log(`[MiMoAdapter] Generating video for prompt: ${prompt}`);
     return {
       id: uuidv4(),
       type: "video",
-      source: "mimo",
+      source: "system",
       data: "https://vjs.zencdn.net/v/oceans.mp4",
       metadata: {
         prompt,
         model: "preview-adapter",
-        executionTimeMs: 1500
+        providerMode: "fallback",
+        fallback: true,
+        fallbackReason: "Live video generation backend is not configured",
+        executionTimeMs: Date.now() - startTime
       },
       createdAt: Date.now()
     };

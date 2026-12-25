@@ -2,6 +2,7 @@ import { Plugin, PluginArtifact, ToolContext } from '../../types/plugins.js';
 import { v4 as uuidv4 } from 'uuid';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { validateGitArg } from '../../server/security.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -71,9 +72,10 @@ export class GitHubPlugin implements Plugin {
 
       case 'sync':
       case 'pull': {
-        const targetBranch = branch || 'main';
+        const targetBranch = validateGitArg(branch || 'main', 'branch');
+        const targetRemote = validateGitArg(remote || 'origin', 'remote');
         try {
-          const { stdout } = await execFileAsync('git', ['pull', remote, targetBranch], { cwd: projectDir });
+          const { stdout } = await execFileAsync('git', ['pull', '--', targetRemote, targetBranch], { cwd: projectDir });
           return {
             id: uuidv4(),
             type: 'text',

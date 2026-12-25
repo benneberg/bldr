@@ -10,6 +10,7 @@ import { promisify } from 'util';
 import { RuntimeEvent, DomainEventType, EventCategory } from '../types/events.js';
 import { TelemetryService } from './TelemetryService.js';
 import { CCCService } from './cccService.js';
+import { resolveSafePath, createUnifiedDiff, UnifiedDiffResult } from '../server/security.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,12 +38,7 @@ export class WorkspaceMutationService {
   ) {}
 
   sanitizePath(projectId: string, userPath: string) {
-    const projectDir = path.join(this.workspaceRoot, projectId);
-    const resolvedPath = path.resolve(projectDir, userPath);
-    if (!resolvedPath.startsWith(projectDir)) {
-      throw new Error('Path traversal attempt blocked');
-    }
-    return { fullPath: resolvedPath, relPath: path.relative(projectDir, resolvedPath), projectDir };
+    return resolveSafePath(this.workspaceRoot, projectId, userPath);
   }
 
   async executeMutation(intent: MutationIntent): Promise<RuntimeEvent> {
@@ -50,13 +46,16 @@ export class WorkspaceMutationService {
     const currentQueue = this.mutationQueues.get(projectId) || Promise.resolve();
 
     const nextQueue = currentQueue
-      .then(() => this.processMutation(intent))
-      .catch((err) => {
-        // Continue queue processing even if prior task errored
-        return this.processMutation(intent);
-      });
+      .catch(() => undefined)
+      .then(() => this.processMutation(intent));
 
     this.mutationQueues.set(projectId, nextQueue);
+    nextQueue.finally(() => {
+      if (this.mutationQueues.get(projectId) === nextQueue) {
+        this.mutationQueues.delete(projectId);
+      }
+    }).catch(() => undefined);
+
     return nextQueue;
   }
 
@@ -135,8 +134,8 @@ export class WorkspaceMutationService {
       console.warn('Failed to insert into fs_mutations journal:', journalErr);
     }
 
-    // Git Sessioning (Post-Mutation Staging) using safe execFile
-    if (actor === 'ai') {
+    // Git Sessioning (Post-Mutation Staging) using safe execFile when initialized
+    if (actor === 'ai' && existsSync(path.join(projectDir, '.git'))) {
       try {
         await execFileAsync('git', ['add', '.'], { cwd: projectDir });
       } catch (e) {
@@ -199,19 +198,37 @@ export class WorkspaceMutationService {
     return event;
   }
 
-  async previewMutation(intent: MutationIntent): Promise<{ path: string; exists: boolean; hashBefore?: string; type: string }> {
+  async previewMutation(intent: MutationIntent): Promise<{
+    path: string;
+    exists: boolean;
+    hashBefore?: string;
+    type: string;
+    diff: UnifiedDiffResult;
+  }> {
     const { fullPath, relPath } = this.sanitizePath(intent.projectId, intent.path);
     const exists = existsSync(fullPath);
     let hashBefore: string | undefined;
+    let beforeContent = '';
     if (exists) {
       const existing = await fs.readFile(fullPath);
       hashBefore = this.calculateHash(existing);
+      beforeContent = existing.toString('utf-8');
     }
+    const afterContent =
+      intent.type === 'delete'
+        ? ''
+        : typeof intent.content === 'string'
+        ? intent.content
+        : intent.content
+        ? intent.content.toString('utf-8')
+        : beforeContent;
+    const diff = createUnifiedDiff(relPath, beforeContent, afterContent);
     return {
       path: relPath,
       exists,
       hashBefore,
-      type: intent.type
+      type: intent.type,
+      diff,
     };
   }
 

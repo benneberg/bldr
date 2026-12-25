@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Layers, Loader2, ChevronDown, ChevronRight, FileCode } from 'lucide-react';
 import * as d3 from 'd3';
+import { apiFetch } from '../../lib/api';
 
 export function ArchitecturePanel({ projectId }: { projectId: string }) {
   const [data, setData] = useState<{ nodes: any[], links: any[] } | null>(null);
@@ -10,7 +11,7 @@ export function ArchitecturePanel({ projectId }: { projectId: string }) {
     const fetchData = async () => {
       setIsLoading(true);
       try {
-        const res = await fetch('/api/tools/analyze_dependencies', {
+        const res = await apiFetch('/api/tools/analyze_dependencies', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ projectId })

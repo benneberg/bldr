@@ -1,78 +1,61 @@
 # bldr — Coding Agent Context & Invariants
 
-This document provides operational guidelines, critical constraints, and dangerous areas specifically for AI coding agents working on **bldr**.
+Operational guidelines, critical invariants, and traps for AI coding agents working on **bldr**.
 
 ---
 
-## 1. Authoritative Documentation Index
+## 1. Authoritative Documentation
 
-Do not guess or assume architectural rules. Look for information in its canonical location:
-- **Project Identity, Setup & Capabilities**: [`/README.md`](../README.md)
-- **Architecture, Subsystems, Data Flow & Persistence**: [`/ARCHITECTURE.md`](../ARCHITECTURE.md)
-- **Coding Conventions & Contribution Guidelines**: [`/CONTRIBUTING.md`](../CONTRIBUTING.md)
-- **Security Boundaries & Policies**: [`/SECURITY.md`](../SECURITY.md)
-
----
-
-## 2. Critical Architectural Invariants
-
-When generating or modifying code in this repository:
-
-1. **Mutation Authority Invariant**:
-   - Every programmatically driven filesystem modification (create, update, delete) MUST go through `src/services/WorkspaceMutationService.ts`.
-   - **Never** add direct `fs.promises.writeFile`, `fs.promises.unlink`, or `fs.promises.rm` calls inside server routes or service modules.
-   - All mutations must preserve SHA-256 calculation (`hashBefore`, `hashAfter`) and write to the SQLite `fs_mutations` journal.
-
-2. **Filesystem as SSOT**:
-   - The filesystem on disk is the authoritative state. The SQLite `files` table is an index cache. Never write logic that assumes the database overrides the filesystem.
-
-3. **Passive File Watching**:
-   - `chokidar` in `server.ts` is strictly a passive observer. Never emit filesystem mutation requests from watcher callbacks, as this will trigger infinite feedback loops.
-
-4. **Port and Ingress Constraint**:
-   - The server listener MUST bind to host `0.0.0.0` and port `3000`. Do not change the port or attempt dynamic port assignment.
-
-5. **Server-Side AI Secrets**:
-   - AI model API keys (`MIMO_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) must remain server-side in `server.ts` or backend services. Never expose them to client bundles or with `VITE_` prefixes.
+- **Identity, Setup, API & Capabilities**: [`/README.md`](../README.md)
+- **Architecture, Auth, Approvals & Schema**: [`/ARCHITECTURE.md`](../ARCHITECTURE.md)
+- **Security Controls & Limitations**: [`/SECURITY.md`](../SECURITY.md)
+- **Development & Testing Guidelines**: [`/CONTRIBUTING.md`](../CONTRIBUTING.md)
 
 ---
 
-## 3. Dangerous Areas & Common Traps
+## 2. Critical Invariants
 
-- **Shell Command Interpolation (`child_process.exec`)**:
-  - Existing endpoints in `server.ts` (e.g. `/api/git/*`, `/api/tools/run_shell`, `cccService.ts`) invoke shell commands. Always normalize and escape parameters to prevent command injection. Prefer array-based execution (`execFile` / `spawn`) when adding new command runners.
-- **Path Traversal Guards**:
-  - Always validate relative paths against `WORKSPACE_ROOT` using `path.resolve` and verify that the resolved target starts with the project directory path.
-- **Multimodal Adapter Stubs**:
-  - `src/services/MiMoAdapter.ts` currently returns mock placeholder images and video URLs. Do not treat these as live remote model generation calls.
-- **Tool Inspector Replay Buttons**:
-  - Replay and causal link actions in `ToolInspector.tsx` are currently visual UI stubs without backend restore implementations.
+1. **Authentication Across All Protected Routes**:
+   - Every `/api/*` endpoint (except `/api/auth/*`, ticket-checked `/api/proxy/*`, and ticket-checked `/api/debug/report_error`), `/artifacts`, and Socket.io requires Bearer authentication.
+   - Client session tokens live only in memory (`src/lib/api.ts`). Never store them in `localStorage` or `sessionStorage`.
+   - `BLDR_ADMIN_PASSWORD` overrides any claimed SQLite hash in `auth_config`.
+
+2. **Server-Enforced Single-Use Approvals**:
+   - `/api/tools/write_file`, `/api/tools/replace_in_file`, `/api/tools/delete_file`, `/api/tools/rename_file`, `/api/tools/generate_pkml`, and `/api/tools/run_shell` MUST call `consumeApprovedAction(...)`.
+   - Never add a client-side toggle that bypasses approval or skips hash-drift verification.
+
+3. **Mutation Authority & Filesystem SSOT**:
+   - Route programmatic workspace writes/deletes/renames through `src/services/WorkspaceMutationService.ts` so SHA-256 hashes and `fs_mutations` journal rows are always recorded.
+   - The filesystem on disk is authoritative; SQLite `files` is a derivative index.
+
+4. **Safe Execution & Path/URL Validation**:
+   - Reuse helpers in `src/server/security.ts` (`resolveSafePath`, `createUnifiedDiff`, `validateExternalUrl`, `validateGitArg`, `parseSafeShellCommand`, `safeJsonForScript`, `isAllowedOrigin`).
+   - Never use `child_process.exec` or shell interpolation; use `execFile` with `shell: false`.
+
+5. **Server-Side AI Keys & Iframe-Safe UI**:
+   - Never expose `GEMINI_API_KEY`, `MIMO_API_KEY`, or `OPENAI_API_KEY` in client code or `vite.config.ts`. Route Gemini calls through `POST /api/ai/gemini`.
+   - Never use `window.alert`/`prompt`/`confirm`/`open` or set `X-Frame-Options` (preview uses an iframe).
+   - Keep the server bound to `0.0.0.0:3000`.
+
+6. **Passive Watcher Isolation**:
+   - `chokidar` in `server.ts` must remain observational only.
 
 ---
 
-## 4. Developer & Verification Commands
+## 3. Common Traps & Notes
+
+- **Multimodal Fallback Flagging**: `src/services/MiMoAdapter.ts` connects to Gemini via `@google/genai` when configured and explicitly sets `metadata.providerMode: 'fallback'` and `metadata.fallback: true` when falling back; preserve those fields so `PluginOutputPanel.tsx` displays the amber `Fallback` badge.
+- **Replay Engine**: `/api/debug/replay` and `/api/debug/events/:projectId/causal/:causationId` are implemented and verified in `tests/ReplayEngine.test.ts`.
+- **Node Engine & Lockfile**: `vitest@5` requires Node `>=22.12.0`. Keep `package-lock.json` synced with `package.json` for CI (`npm ci`).
+
+---
+
+## 4. Verification Commands
 
 ```bash
-# Start development server (Node + Vite middleware)
-npm run dev
-
-# Run TypeScript type verification (zero errors required)
-npm run lint
-
-# Build production bundle
-npm run build
-
-# Start production server
-npm run start
+npm run dev    # Express + Vite middleware on :3000
+npm run lint   # tsc --noEmit
+npm test       # vitest run (6 test files, 40 tests)
+npm run build  # vite build -> dist/
+npm run start  # Production server on 0.0.0.0:3000
 ```
-
----
-
-## 5. Generated Context Artifacts
-
-The `/.llm-context/` directory contains auto-extracted codebase intelligence generated by CCC:
-- `context-manifest.json`: Index of all context files with token estimates.
-- `routes.txt`: Catalog of Express API route signatures.
-- `public-api.txt`: Exported TypeScript interfaces and service methods.
-- `external-dependencies.json`: Package boundaries and third-party dependencies.
-- `tree.txt`: Repository filesystem tree.

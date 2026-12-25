@@ -20,12 +20,27 @@ import {
   ChevronUp
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { GoogleGenAI, Type } from "@google/genai";
 import { Message } from '../../types';
 import { callAI, ChatMessage, MiMoTool } from '../../lib/mimo';
+import { apiFetch } from '../../lib/api';
 import { Provider, ModelTier, PROVIDERS, MODELS, DEFAULT_PROVIDER, DEFAULT_TIER } from '../../lib/providers';
+import { ApprovalCard, ApprovalPreview } from '../DiffViewer';
 
-const ai = new GoogleGenAI({ apiKey: (process as any).env.GEMINI_API_KEY || '' });
+const SchemaType = {
+  OBJECT: 'OBJECT',
+  STRING: 'STRING',
+  BOOLEAN: 'BOOLEAN',
+  ARRAY: 'ARRAY',
+} as const;
+
+const GATED_TOOLS = new Set([
+  'write_file',
+  'replace_in_file',
+  'delete_file',
+  'rename_file',
+  'generate_pkml',
+  'run_shell',
+]);
 
 const BLDR_SYSTEM_PROMPT = `You are "bldr", an elite AI IDE assistant specializing in multi-repo architectures.
 - Be succinct. Direct action > explanation.
@@ -183,8 +198,12 @@ export function ChatPanel({
   const [focusRepoId, setFocusRepoId] = useState<string>('all');
   const [aiProvider, setAiProvider] = useState<Provider | 'gemini'>(DEFAULT_PROVIDER);
   const [aiTier, setAiTier] = useState<ModelTier>(DEFAULT_TIER);
-  const [dryRunEnabled, setDryRunEnabled] = useState(false);
-  const [pendingWrite, setPendingWrite] = useState<{ call: any, resolve: (approved: boolean) => void } | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<{
+    preview: ApprovalPreview;
+    resolve: (approved: boolean) => void;
+  } | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -197,12 +216,86 @@ export function ChatPanel({
 
   useEffect(() => {
     const fetchRepos = async () => {
-      const res = await fetch(`/api/projects/${projectId}/repositories`);
+      const res = await apiFetch(`/api/projects/${projectId}/repositories`);
+      if (!res.ok) return;
       const data = await res.json();
-      setRepos(data);
+      setRepos(Array.isArray(data) ? data : []);
     };
     fetchRepos();
   }, [projectId]);
+
+  const executeToolWithApproval = async (name: string, args: any) => {
+    if (!GATED_TOOLS.has(name)) {
+      const res = await apiFetch(`/api/tools/${name}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, ...args }),
+      });
+      return res.json();
+    }
+
+    // Request real unified diff / command preview from server before asking user
+    const reqRes = await apiFetch('/api/approvals/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId, tool: name, args, requestedBy: 'ai' }),
+    });
+    const preview = await reqRes.json().catch(() => ({}));
+    if (!reqRes.ok || !preview.approvalId) {
+      return { error: preview.error || `Failed to create approval preview for ${name}` };
+    }
+
+    const approved = await new Promise<boolean>((resolve) => {
+      setPendingApproval({ preview, resolve });
+    });
+    setPendingApproval(null);
+
+    if (!approved) {
+      return { error: 'Operation rejected by user' };
+    }
+
+    if (name === 'run_shell') {
+      setTerminalOutput((prev) => [...prev, `> ${args.command}`]);
+    }
+
+    const execRes = await apiFetch(`/api/tools/${name}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId, ...args, approvalId: preview.approvalId }),
+    });
+    const result = await execRes.json().catch(() => ({ error: 'Invalid server response' }));
+
+    if (name === 'run_shell') {
+      if (result.stdout) setTerminalOutput((prev) => [...prev, result.stdout]);
+      if (result.stderr) setTerminalOutput((prev) => [...prev, `ERROR: ${result.stderr}`]);
+      if (result.error) setTerminalOutput((prev) => [...prev, `ERROR: ${result.error}`]);
+    }
+
+    return result;
+  };
+
+  const handleApprovalDecision = async (decision: 'approve' | 'reject') => {
+    if (!pendingApproval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      const res = await apiFetch(`/api/approvals/${pendingApproval.preview.approvalId}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setStatusNote(data.error || 'Could not record approval decision.');
+        pendingApproval.resolve(false);
+      } else {
+        pendingApproval.resolve(decision === 'approve');
+      }
+    } catch {
+      pendingApproval.resolve(false);
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -234,7 +327,7 @@ export function ChatPanel({
       if (messages.length === 0) {
         try {
           // Tier 1: CCC Context (Architectural Meta-Data)
-          const cccRes = await fetch('/api/ccc/query', {
+          const cccRes = await apiFetch('/api/ccc/query', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ projectId, term: textToSend, type: 'context' })
@@ -245,7 +338,7 @@ export function ChatPanel({
           }
 
           // Tier 2: Core Guidelines (LLM.md)
-          const llmRes = await fetch(`/api/tools/read_file`, {
+          const llmRes = await apiFetch(`/api/tools/read_file`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ projectId, path: '.bldr/LLM.md' })
@@ -271,8 +364,8 @@ export function ChatPanel({
             name: 'read_file',
             description: 'Read the content of a file',
             parameters: {
-              type: Type.OBJECT,
-              properties: { path: { type: Type.STRING, description: 'Path to file relative to workspace root' } },
+              type: SchemaType.OBJECT,
+              properties: { path: { type: SchemaType.STRING, description: 'Path to file relative to workspace root' } },
               required: ['path']
             }
           },
@@ -280,30 +373,42 @@ export function ChatPanel({
             name: 'write_file',
             description: 'Write or update a file. ALWAYS include the FULL content of the file.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                path: { type: Type.STRING, description: 'Path to file' },
-                content: { type: Type.STRING, description: 'Full file content' }
+                path: { type: SchemaType.STRING, description: 'Path to file' },
+                content: { type: SchemaType.STRING, description: 'Full file content' }
               },
               required: ['path', 'content']
+            }
+          },
+          {
+            name: 'rename_file',
+            description: 'Rename or move a file inside the project workspace.',
+            parameters: {
+              type: SchemaType.OBJECT,
+              properties: {
+                path: { type: SchemaType.STRING, description: 'Current relative path' },
+                newPath: { type: SchemaType.STRING, description: 'New relative path' }
+              },
+              required: ['path', 'newPath']
             }
           },
           {
             name: 'list_files',
             description: 'List all files in the workspace or a specific repository',
             parameters: {
-              type: Type.OBJECT,
-              properties: { repositoryId: { type: Type.STRING, description: 'Optional: Filter by repository' } }
+              type: SchemaType.OBJECT,
+              properties: { repositoryId: { type: SchemaType.STRING, description: 'Optional: Filter by repository' } }
             }
           },
           {
             name: 'search_files',
             description: 'Search for text across the codebase or within a specific path and return file paths with line numbers',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                query: { type: Type.STRING, description: 'Text to search for' },
-                path: { type: Type.STRING, description: 'Optional: Specific directory or file to search within' }
+                query: { type: SchemaType.STRING, description: 'Text to search for' },
+                path: { type: SchemaType.STRING, description: 'Optional: Specific directory or file to search within' }
               },
               required: ['query']
             }
@@ -312,9 +417,9 @@ export function ChatPanel({
             name: 'delete_file',
             description: 'Remove a file from the project.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                path: { type: Type.STRING, description: 'Path to file to delete' }
+                path: { type: SchemaType.STRING, description: 'Path to file to delete' }
               },
               required: ['path']
             }
@@ -323,12 +428,12 @@ export function ChatPanel({
             name: 'replace_in_file',
             description: 'Find and replace a specific string within a file. Best for targeted edits.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                path: { type: Type.STRING, description: 'Path to file' },
-                find: { type: Type.STRING, description: 'The exact string to find' },
-                replace: { type: Type.STRING, description: 'The replacement string' },
-                dry_run: { type: Type.BOOLEAN, description: 'Show diff without applying changes' }
+                path: { type: SchemaType.STRING, description: 'Path to file' },
+                find: { type: SchemaType.STRING, description: 'The exact string to find' },
+                replace: { type: SchemaType.STRING, description: 'The replacement string' },
+                dry_run: { type: SchemaType.BOOLEAN, description: 'Show diff without applying changes' }
               },
               required: ['path', 'find', 'replace']
             }
@@ -337,10 +442,10 @@ export function ChatPanel({
             name: 'search_code',
             description: 'Search for string or regex patterns across the codebase',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                query: { type: Type.STRING, description: 'Search term or regex' },
-                isRegex: { type: Type.BOOLEAN, description: 'Whether query is a regex' }
+                query: { type: SchemaType.STRING, description: 'Search term or regex' },
+                isRegex: { type: SchemaType.BOOLEAN, description: 'Whether query is a regex' }
               },
               required: ['query']
             }
@@ -348,20 +453,20 @@ export function ChatPanel({
           {
             name: 'analyze_dependencies',
             description: 'Analyze imports and dependencies between different files and external packages',
-            parameters: { type: Type.OBJECT, properties: {} }
+            parameters: { type: SchemaType.OBJECT, properties: {} }
           },
           {
             name: 'get_ccc_status',
             description: 'Check if CCC (Context Compiler) is active and get its current status for the project',
-            parameters: { type: Type.OBJECT, properties: {} }
+            parameters: { type: SchemaType.OBJECT, properties: {} }
           },
           {
             name: 'run_shell',
-            description: 'Execute a shell command in the project directory (e.g. npm run lint, ls -R)',
+            description: 'Execute an allowlisted command in the project directory after user approval (e.g. npm run lint, ls -la)',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                command: { type: Type.STRING, description: 'The shell command to execute' }
+                command: { type: SchemaType.STRING, description: 'The command to execute' }
               },
               required: ['command']
             }
@@ -370,11 +475,11 @@ export function ChatPanel({
             name: 'generate_pr',
             description: 'Generate a structured summary of all changes made in the current session, formatted as a Pull Request description.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                summary: { type: Type.STRING, description: 'Executive summary' },
-                changes: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Bullet points of specific changes' },
-                risks: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Potential regressions or areas for testing' }
+                summary: { type: SchemaType.STRING, description: 'Executive summary' },
+                changes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING }, description: 'Bullet points of specific changes' },
+                risks: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING }, description: 'Potential regressions or areas for testing' }
               },
               required: ['summary', 'changes']
             }
@@ -383,10 +488,10 @@ export function ChatPanel({
             name: 'format_code',
             description: 'AI-powered code formatting for a specific file to adhere to common coding style standards.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: { 
-                path: { type: Type.STRING, description: 'Path to the file to format' },
-                content: { type: Type.STRING, description: 'Optional: Current content to format. If not provided, the tool will read the file from disk.' }
+                path: { type: SchemaType.STRING, description: 'Path to the file to format' },
+                content: { type: SchemaType.STRING, description: 'Optional: Current content to format. If not provided, the tool will read the file from disk.' }
               },
               required: ['path']
             }
@@ -395,9 +500,9 @@ export function ChatPanel({
             name: 'generate_image',
             description: 'Generate an AI image based on a prompt via MiMo Multimodal Service.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                prompt: { type: Type.STRING, description: 'Descriptive prompt for the image' }
+                prompt: { type: SchemaType.STRING, description: 'Descriptive prompt for the image' }
               },
               required: ['prompt']
             }
@@ -406,9 +511,9 @@ export function ChatPanel({
             name: 'generate_video',
             description: 'Generate an AI video based on a prompt via MiMo Multimodal Service.',
             parameters: {
-              type: Type.OBJECT,
+              type: SchemaType.OBJECT,
               properties: {
-                prompt: { type: Type.STRING, description: 'Descriptive prompt for the video' }
+                prompt: { type: SchemaType.STRING, description: 'Descriptive prompt for the video' }
               },
               required: ['prompt']
             }
@@ -512,35 +617,13 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
               const name = call.function.name;
               const args = JSON.parse(call.function.arguments);
 
-              if ((name === 'write_file' || name === 'replace_in_file' || name === 'delete_file') && dryRunEnabled) {
-                const approved = await new Promise<boolean>((resolve) => {
-                  setPendingWrite({ call: { name, args }, resolve });
-                });
-                setPendingWrite(null);
-                if (!approved) {
-                  toolResults.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'Rejected by user' }) });
-                  continue;
-                }
-              }
-
               const act = { name, args };
               currentActivities.push(act);
               setActivities([...currentActivities]);
 
-              if (name === 'run_shell') setTerminalOutput(prev => [...prev, `> ${args.command}`]);
-
               let result;
               try {
-                const res = await fetch(`/api/tools/${name}`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ projectId, ...args })
-                });
-                result = await res.json();
-                if (name === 'run_shell') {
-                  if (result.stdout) setTerminalOutput(prev => [...prev, result.stdout]);
-                  if (result.stderr) setTerminalOutput(prev => [...prev, `ERROR: ${result.stderr}`]);
-                }
+                result = await executeToolWithApproval(name, args);
               } catch (e: any) {
                 result = { error: e.message };
               }
@@ -548,7 +631,6 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
               toolResults.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
             }
             
-            // Add messages manually for next iteration as callAI expects ChatMessage
             mimoMessages.push({ role: 'assistant', content: choice.message.content || '', tool_calls: toolCalls } as any);
             toolResults.forEach(tr => mimoMessages.push({ role: 'tool' as any, tool_call_id: tr.tool_call_id, content: tr.content } as any));
             
@@ -558,12 +640,25 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
           }
         }
       } else {
-        // GEMINI FLOW
-        let lastResponse = await ai.models.generateContent({
-          model: 'gemini-3-flash-preview',
-          contents,
-          config: genConfig
-        } as any);
+        // GEMINI FLOW (proxied through server /api/ai/gemini — no API key in browser)
+        const callGeminiProxy = async (turnContents: any[]) => {
+          const res = await apiFetch('/api/ai/gemini', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: 'gemini-3-flash-preview',
+              contents: turnContents,
+              config: genConfig,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || `Gemini proxy error (${res.status})`);
+          }
+          return data;
+        };
+
+        let lastResponse = await callGeminiProxy(contents);
 
         if (lastResponse.usageMetadata) {
           metadata.tokens = {
@@ -572,7 +667,7 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
             total: lastResponse.usageMetadata.totalTokenCount
           };
         }
-        metadata.model = 'gemini-3-flash-preview';
+        metadata.model = lastResponse.model || 'gemini-3-flash-preview';
 
         let iteration = 0;
         const turnContents = [...contents];
@@ -580,50 +675,18 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
         while (lastResponse.candidates?.[0]?.content?.parts?.some((p: any) => p.functionCall) && iteration < 10) {
           const toolResponses: any[] = [];
           const parts = lastResponse.candidates?.[0]?.content?.parts?.filter((p: any) => p.functionCall) || [];
-          
-          console.log(`[bldr] AI requested ${parts.length} tool calls (Iteration ${iteration + 1})`, parts);
 
           for (const part of (parts as any[])) {
             const call = part.functionCall;
             if (!call) continue;
 
-            if ((call.name === 'write_file' || call.name === 'replace_in_file' || call.name === 'delete_file') && dryRunEnabled) {
-              const approved = await new Promise<boolean>((resolve) => {
-                setPendingWrite({ call, resolve });
-              });
-              setPendingWrite(null);
-              if (!approved) {
-                toolResponses.push({
-                  functionResponse: {
-                    name: call.name,
-                    response: { error: 'Operation rejected by user (Dry Run active)' }
-                  }
-                });
-                continue;
-              }
-            }
-
             const act = { name: call.name, args: call.args };
             currentActivities.push(act);
             setActivities([...currentActivities]);
-            
-            if (call.name === 'run_shell') {
-              const { command } = call.args as any;
-              setTerminalOutput(prev => [...prev, `> ${command}`]);
-            }
 
             let toolResult;
             try {
-              const res = await fetch(`/api/tools/${call.name}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectId, ...call.args })
-              });
-              toolResult = await res.json();
-              if (call.name === 'run_shell') {
-                if (toolResult.stdout) setTerminalOutput(prev => [...prev, toolResult.stdout]);
-                if (toolResult.stderr) setTerminalOutput(prev => [...prev, `ERROR: ${toolResult.stderr}`]);
-              }
+              toolResult = await executeToolWithApproval(call.name, call.args || {});
             } catch (err: any) {
               toolResult = { error: err.message };
             }
@@ -639,18 +702,14 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
           turnContents.push(lastResponse.candidates?.[0]?.content as any);
           turnContents.push({ role: 'function', parts: toolResponses } as any);
 
-          lastResponse = await ai.models.generateContent({
-            model: 'gemini-3-flash-preview',
-            contents: turnContents,
-            config: genConfig
-          } as any);
+          lastResponse = await callGeminiProxy(turnContents);
 
           if (lastResponse.usageMetadata) {
-             metadata.tokens = {
-               prompt: lastResponse.usageMetadata.promptTokenCount,
-               completion: lastResponse.usageMetadata.candidatesTokenCount,
-               total: lastResponse.usageMetadata.totalTokenCount
-             };
+            metadata.tokens = {
+              prompt: lastResponse.usageMetadata.promptTokenCount,
+              completion: lastResponse.usageMetadata.candidatesTokenCount,
+              total: lastResponse.usageMetadata.totalTokenCount
+            };
           }
           iteration++;
         }
@@ -710,52 +769,32 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
         )}
 
         <AnimatePresence>
-          {pendingWrite && (
-             <motion.div 
-               initial={{ opacity: 0, y: 20 }}
-               animate={{ opacity: 1, y: 0 }}
-               exit={{ opacity: 0, y: 20 }}
-               className="bg-mimo-accent/10 border border-mimo-accent rounded-lg p-4 space-y-4"
-             >
-               <div className="flex items-center gap-3 text-mimo-accent">
-                 <ShieldCheck className="w-5 h-5" />
-                 <h4 className="font-bold uppercase text-[10px] tracking-widest">Dry Run Interception</h4>
-               </div>
-               <div className="space-y-1">
-                 <p className="text-xs font-mono">Request: {(pendingWrite.call.name || 'UNKNOWN').toUpperCase()} <span className="text-mimo-accent">"{(pendingWrite.call.args as any).path || (pendingWrite.call.args as any).command}"</span></p>
-                 <div className="bg-black/50 p-3 rounded font-mono text-[10px] max-h-40 overflow-y-auto">
-                   {pendingWrite.call.name === 'write_file' ? (
-                     <pre className="whitespace-pre-wrap">{pendingWrite.call.args.content}</pre>
-                   ) : pendingWrite.call.name === 'delete_file' ? (
-                     <div className="text-red-500 font-bold uppercase italic border-l-2 border-red-500 pl-3 py-2 bg-red-500/10">DELETING FILE: {pendingWrite.call.args.path}</div>
-                   ) : (
-                     <div className="space-y-2">
-                       <div className="text-red-400 border-l border-red-400/50 pl-2 opacity-60">-{pendingWrite.call.args.find}</div>
-                       <div className="text-green-400 border-l border-green-400/50 pl-2">+{pendingWrite.call.args.replace}</div>
-                     </div>
-                   )}
-                 </div>
-               </div>
-               <div className="flex gap-4">
-                 <button 
-                   onClick={() => pendingWrite.resolve(true)}
-                   className="flex-1 py-2 bg-mimo-accent text-mimo-bg rounded font-bold text-[10px] uppercase hover:opacity-90"
-                 >
-                   Approve Changes
-                 </button>
-                 <button 
-                   onClick={() => pendingWrite.resolve(false)}
-                   className="flex-1 py-2 border border-mimo-accent text-mimo-accent rounded font-bold text-[10px] uppercase hover:bg-mimo-accent/10"
-                 >
-                   Reject
-                 </button>
-               </div>
-             </motion.div>
+          {pendingApproval && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+            >
+              <ApprovalCard
+                preview={pendingApproval.preview}
+                isBusy={approvalBusy}
+                onApprove={() => handleApprovalDecision('approve')}
+                onReject={() => handleApprovalDecision('reject')}
+              />
+            </motion.div>
           )}
         </AnimatePresence>
       </div>
 
       <div className="p-4 sm:p-6 border-t border-mimo-border bg-mimo-panel space-y-4">
+        {statusNote && (
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-mimo-accent bg-mimo-accent/10 border border-mimo-accent/30 rounded-lg px-3 py-2">
+            <span>{statusNote}</span>
+            <button onClick={() => setStatusNote(null)} className="opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-4 w-full sm:w-auto">
             <button 
@@ -770,17 +809,13 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
               Planning
             </button>
             
-            <button 
-              onClick={() => setDryRunEnabled(!dryRunEnabled)}
-              className={`flex-1 sm:flex-none px-3 py-1.5 rounded flex items-center justify-center gap-2 text-[9px] font-mono uppercase tracking-widest border transition-all ${
-                dryRunEnabled 
-                  ? 'bg-red-500/10 border-red-500 text-red-500 font-bold' 
-                  : 'border-mimo-border text-mimo-text-muted hover:border-mimo-text hover:text-mimo-text'
-              }`}
+            <div
+              className="flex-1 sm:flex-none px-3 py-1.5 rounded flex items-center justify-center gap-2 text-[9px] font-mono uppercase tracking-widest border bg-emerald-500/10 border-emerald-500/40 text-emerald-400 font-bold"
+              title="All file writes, edits, deletes, renames, and commands require server-verified approval"
             >
               <ShieldCheck className="w-3 h-3" />
-              DRY RUN: {dryRunEnabled ? 'ON' : 'OFF'}
-            </button>
+              Approval Enforced
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto sm:ml-auto">
@@ -840,7 +875,7 @@ Core Directive: EXECUTE, DO NOT JUST DESCRIBE.
           />
           <div className="absolute bottom-4 right-4 flex items-center gap-2">
             <button 
-              onClick={() => alert('Voice input coming in Phase 7 implementation...')}
+              onClick={() => setStatusNote('Voice input is not yet available.')}
               className="w-10 h-10 bg-mimo-panel border border-mimo-border text-mimo-text-muted rounded-lg flex items-center justify-center hover:text-mimo-accent hover:border-mimo-accent transition-all"
             >
               <Mic className="w-5 h-5" />

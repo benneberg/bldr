@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Github, UploadCloud, Loader2, Plus } from 'lucide-react';
+import { Github, UploadCloud, Loader2, Plus, AlertCircle } from 'lucide-react';
 import { motion } from 'motion/react';
+import { apiFetch } from '../../lib/api';
 
 export function TabButton({ active, onClick, icon, label }: { active: boolean, onClick: () => void, icon: React.ReactNode, label: string }) {
   return (
@@ -17,57 +18,66 @@ export function TabButton({ active, onClick, icon, label }: { active: boolean, o
   );
 }
 
-export function ImportPanel({ onImport, isImporting }: { onImport: (url: string, name: string) => void, isImporting: boolean }) {
+export function ImportPanel({
+  onImport,
+  isImporting,
+  onProjectCreated,
+}: {
+  onImport: (url: string, name: string) => void;
+  isImporting: boolean;
+  onProjectCreated?: (projectId: string) => void;
+}) {
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
   const [isZipping, setIsZipping] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setError(null);
     setIsZipping(true);
     const formData = new FormData();
     formData.append('file', file);
     formData.append('name', name || file.name.replace('.zip', ''));
     
     try {
-      const res = await fetch('/api/import/zip', {
+      const res = await apiFetch('/api/import/zip', {
         method: 'POST',
         body: formData
       });
-      const text = await res.text();
-      console.log('[ZipImport] API RESPONSE:', text);
-      const data = JSON.parse(text);
-      if (res.ok) {
-        window.location.reload();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.id) {
+        onProjectCreated?.(data.id);
       } else {
-        alert('ZIP Import failed: ' + (data.error || 'Unknown error'));
+        setError('ZIP import failed: ' + (data.error || 'Unknown error'));
       }
-    } catch (e) {
-      console.error('[ZipImport] Error:', e);
-      alert('ZIP Upload failed');
+    } catch {
+      setError('ZIP upload failed due to a network error.');
     } finally {
       setIsZipping(false);
+      e.target.value = '';
     }
   };
 
   const handleCreateEmpty = async () => {
-    setIsZipping(true); // Reuse loading state
+    setError(null);
+    setIsZipping(true);
     try {
-      const res = await fetch('/api/projects', {
+      const res = await apiFetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name || 'New Project' })
       });
-      const text = await res.text();
-      console.log('[CreateProject] API RESPONSE:', text);
-      const data = JSON.parse(text);
-      if (data.id) {
-        window.location.reload();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.id) {
+        onProjectCreated?.(data.id);
+      } else {
+        setError(data.error || 'Could not create project.');
       }
-    } catch (e) {
-      console.error('[CreateProject] Error:', e);
+    } catch {
+      setError('Failed to create project.');
     } finally {
       setIsZipping(false);
     }
@@ -85,6 +95,12 @@ export function ImportPanel({ onImport, isImporting }: { onImport: (url: string,
         </div>
       </div>
       <div className="space-y-4">
+        {error && (
+          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
         <div className="space-y-1">
           <label className="text-[9px] font-mono text-mimo-text-muted ml-2">WORKSPACE ID</label>
           <input 

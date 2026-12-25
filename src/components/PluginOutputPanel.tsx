@@ -17,6 +17,7 @@ import {
   Activity
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { apiFetch } from '../lib/api';
 
 interface PluginArtifact {
   id: string;
@@ -37,7 +38,7 @@ export const PluginOutputPanel: React.FC<{ sessionId: string }> = ({ sessionId }
   const fetchArtifacts = async () => {
     try {
       if (!sessionId) return;
-      const response = await fetch(`/api/inspector/artifacts?sessionId=${encodeURIComponent(sessionId)}`);
+      const response = await apiFetch(`/api/inspector/artifacts?sessionId=${encodeURIComponent(sessionId)}`);
       
       if (!response.ok) {
         const text = await response.text();
@@ -315,8 +316,15 @@ export const PluginOutputPanel: React.FC<{ sessionId: string }> = ({ sessionId }
                     <div className={`text-[13px] font-black truncate leading-tight mb-1 ${selectedArtifact?.id === a.id ? 'text-white' : 'text-gray-400'}`}>
                        {a.metadata.prompt || a.type.toUpperCase()}
                     </div>
-                    <div className="text-[9px] text-gray-600 font-mono">
-                      {new Date(a.createdAt || a.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    <div className="flex items-center gap-2">
+                      <span className="text-[9px] text-gray-600 font-mono">
+                        {new Date(a.createdAt || a.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                      {a.metadata?.fallback && (
+                        <span className="text-[8px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                          Fallback
+                        </span>
+                      )}
                     </div>
                   </div>
                 </button>

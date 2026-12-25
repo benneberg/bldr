@@ -17,6 +17,7 @@ import {
   Play
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { apiFetch } from '../lib/api';
 
 interface ToolEvent {
   id: string;
@@ -42,7 +43,7 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
       const url = causalFilter 
         ? `/api/debug/events/${projectId}/causal/${causalFilter}`
         : `/api/debug/events/${projectId}`;
-      const response = await fetch(url);
+      const response = await apiFetch(url);
       const text = await response.text();
       
       if (!response.ok) {
@@ -73,7 +74,7 @@ export const ToolInspector: React.FC<{ projectId: string; sessionId?: string }> 
   const handleReplay = async (event: ToolEvent) => {
     setReplayingId(event.id);
     try {
-      const res = await fetch('/api/debug/replay', {
+      const res = await apiFetch('/api/debug/replay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ eventId: event.id, projectId, mode: 'verify' })

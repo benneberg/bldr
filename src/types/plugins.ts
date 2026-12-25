@@ -24,6 +24,9 @@ export interface PluginArtifact {
     tokens?: number;
     executionTimeMs?: number;
     path?: string;
+    providerMode?: "live" | "fallback";
+    fallback?: boolean;
+    fallbackReason?: string;
   };
   createdAt: number;
 }
